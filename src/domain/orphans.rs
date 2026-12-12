@@ -1,5 +1,3 @@
-use crate::domain::workspace_name::pattern_matches;
-
 // Which databases and routes belong to a project but to no workspace: what a
 // worktree deleted behind ship's back left behind.
 //
@@ -11,8 +9,8 @@ use crate::domain::workspace_name::pattern_matches;
 const SYSTEM_DBS: [&str; 3] = ["postgres", "template0", "template1"];
 
 pub struct OrphanQuery<'a> {
-    /// `{project}` already resolved — only id placeholders may remain.
-    pub db_name_pattern: &'a str,
+    /// The names the project's pattern gives drawn ids (`DbNamePattern::matcher`).
+    pub db_names: &'a regex::Regex,
     /// The project's template database, cloned from on every create.
     pub source: &'a str,
     /// Every live workspace's `db_name`, across all projects — two projects
@@ -29,7 +27,7 @@ pub fn find_databases(q: OrphanQuery, listed: &[String]) -> Vec<String> {
             !SYSTEM_DBS.contains(&db.as_str())
                 && *db != q.source
                 && !q.claimed.contains(db)
-                && pattern_matches(q.db_name_pattern, db)
+                && q.db_names.is_match(db)
         })
         .cloned()
         .collect()
@@ -38,14 +36,21 @@ pub fn find_databases(q: OrphanQuery, listed: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::name_pattern::DbNamePattern;
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
     }
 
-    fn query<'a>(claimed: &'a [String]) -> OrphanQuery<'a> {
+    fn znb_dbs() -> regex::Regex {
+        DbNamePattern::parse("{project}_{id_safe}")
+            .unwrap()
+            .matcher("znb")
+    }
+
+    fn query<'a>(claimed: &'a [String], db_names: &'a regex::Regex) -> OrphanQuery<'a> {
         OrphanQuery {
-            db_name_pattern: "znb_{id_safe}",
+            db_names,
             source: "znb_dev",
             claimed,
         }
@@ -56,7 +61,7 @@ mod tests {
         let claimed = names(&["znb_swift_otter"]);
         let listed = names(&["znb_swift_otter", "znb_bold_badger", "znb_calm_crane"]);
         assert_eq!(
-            find_databases(query(&claimed), &listed),
+            find_databases(query(&claimed, &znb_dbs()), &listed),
             names(&["znb_bold_badger", "znb_calm_crane"])
         );
     }
@@ -71,7 +76,7 @@ mod tests {
             "znb_bold_badger",
         ]);
         assert_eq!(
-            find_databases(query(&[]), &listed),
+            find_databases(query(&[], &znb_dbs()), &listed),
             names(&["znb_bold_badger"])
         );
     }
@@ -80,7 +85,7 @@ mod tests {
     fn ignores_other_projects() {
         let listed = names(&["acme_bold_badger", "znb_bold_badger", "znb_hand_made"]);
         assert_eq!(
-            find_databases(query(&[]), &listed),
+            find_databases(query(&[], &znb_dbs()), &listed),
             names(&["znb_bold_badger"])
         );
     }
@@ -92,7 +97,7 @@ mod tests {
         let claimed = names(&["znb_swift_otter"]);
         let listed = names(&["znb_swift_otter", "znb_bold_badger"]);
         assert_eq!(
-            find_databases(query(&claimed), &listed),
+            find_databases(query(&claimed, &znb_dbs()), &listed),
             names(&["znb_bold_badger"])
         );
     }
@@ -101,15 +106,13 @@ mod tests {
 /// Routes whose domain matches a project's pattern and no live workspace
 /// serves. `claimed` holds every live workspace's domain, across projects.
 pub fn find_routes<'a>(
-    domain_pattern: &str,
+    domains: &regex::Regex,
     claimed: &[String],
     routes: &'a [crate::domain::caddyfile::Route],
 ) -> Vec<&'a crate::domain::caddyfile::Route> {
     routes
         .iter()
-        .filter(|r| {
-            !claimed.iter().any(|c| r.serves(c)) && pattern_matches(domain_pattern, &r.domain)
-        })
+        .filter(|r| !claimed.iter().any(|c| r.serves(c)) && domains.is_match(&r.domain))
         .collect()
 }
 
@@ -117,6 +120,7 @@ pub fn find_routes<'a>(
 mod route_tests {
     use super::*;
     use crate::domain::caddyfile::Route;
+    use crate::domain::name_pattern::DomainPattern;
 
     fn route(domain: &str) -> Route {
         Route {
@@ -134,7 +138,10 @@ mod route_tests {
             route("bold-badger.acme.localhost"),
         ];
         let claimed = vec!["swift-otter.znb.localhost".to_string()];
-        let found: Vec<&str> = find_routes("{id}.znb.localhost", &claimed, &routes)
+        let domains = DomainPattern::parse("{id}.znb.localhost")
+            .unwrap()
+            .matcher("znb");
+        let found: Vec<&str> = find_routes(&domains, &claimed, &routes)
             .into_iter()
             .map(|r| r.domain.as_str())
             .collect();

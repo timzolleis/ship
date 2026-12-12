@@ -39,6 +39,10 @@ format. Follow these steps in order and show me what you changed at the end.
    - In "database.namePattern", replace {branch_slug_safe} with {id_safe}.
      In "worktree.proxyDomainPattern", replace {branch_slug} with {id}.
      Leave "worktree.dirPattern" alone: it still uses the branch.
+     The rules ship enforces: proxyDomainPattern holds {id} and otherwise only
+     {project} and a-z 0-9 - . ; namePattern holds {id_safe} and otherwise only
+     {project} and a-z 0-9 _ , at most 63 bytes resolved. If an alias has "-" and
+     the namePattern inlines it, replace it with "_" there.
    - "env": if it has "autoDetected" and "files" is a list, convert it to
      "files": { "<each path>": <a copy of autoDetected> } and delete "autoDetected".
    Keep everything else as it is. Write JSON with 2-space indents and a trailing

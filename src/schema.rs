@@ -1,3 +1,4 @@
+use crate::domain::name_pattern::{DbNamePattern, DirPattern, DomainPattern};
 use crate::domain::workspace_id::WorkspaceId;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -111,7 +112,7 @@ pub struct DatabaseConfig {
     pub host: String,
     pub port: u16,
     /// Workspace database name, e.g. `{project}_{id_safe}`.
-    pub name_pattern: String,
+    pub name_pattern: DbNamePattern,
 }
 
 impl DatabaseConfig {
@@ -154,8 +155,8 @@ pub struct EnvConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeConfig {
-    pub dir_pattern: String,
-    pub proxy_domain_pattern: String,
+    pub dir_pattern: DirPattern,
+    pub proxy_domain_pattern: DomainPattern,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

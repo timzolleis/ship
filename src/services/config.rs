@@ -1,4 +1,3 @@
-use crate::domain::workspace_name;
 use crate::errors::{Error, Result};
 use crate::schema::{ProjectConfig, ShipConfig};
 use serde::Serialize;
@@ -108,9 +107,26 @@ impl Lock {
     }
 }
 
-/// Load the ship config. A parse failure or a pre-id name pattern means the
-/// file predates the current schema: `ConfigOutdated` links MIGRATING.md
-/// rather than showing raw serde noise or naming resources `{branch_slug}`.
+/// Why `alias` can't name this project's resources: its patterns parse on
+/// their own, but only the alias decides whether `{project}` makes a valid
+/// database name or domain.
+pub fn project_names_problem(alias: &str, project: &ProjectConfig) -> Option<String> {
+    project
+        .worktree
+        .proxy_domain_pattern
+        .check(alias)
+        .or_else(|| {
+            project
+                .database
+                .as_ref()
+                .and_then(|db| db.name_pattern.check(alias))
+        })
+}
+
+/// Load the ship config. A parse failure means the file predates the current
+/// schema, or a pattern holds a placeholder its name can't use (a pre-id
+/// `{branch_slug}`): `ConfigOutdated` links MIGRATING.md rather than raw serde
+/// noise.
 pub fn load_config() -> Result<ShipConfig> {
     let Some(raw) = read_raw(&config_path())? else {
         return Ok(ShipConfig::default());
@@ -119,12 +135,7 @@ pub fn load_config() -> Result<ShipConfig> {
         detail: e.to_string(),
     })?;
     for (alias, project) in &config.projects {
-        let patterns = std::iter::once(&project.worktree.proxy_domain_pattern)
-            .chain(project.database.as_ref().map(|db| &db.name_pattern));
-        if let Some(problem) = patterns
-            .filter_map(|p| workspace_name::name_pattern_problem(p))
-            .next()
-        {
+        if let Some(problem) = project_names_problem(alias, project) {
             return Err(Error::ConfigOutdated {
                 detail: format!("{alias}: {problem}"),
             });

@@ -406,7 +406,16 @@ branch:
 | Port | next free from 5174, root route first | `5175` |
 
 `id_safe` turns `-` into `_`. `branch_slug` turns `/` into `-`. The patterns live in the
-project config and can be edited; `{project}` is also available as a placeholder.
+project config and can be edited, within rules ship checks on every load:
+
+| Pattern | Placeholders | Must hold | Other characters |
+|---|---|---|---|
+| `proxyDomainPattern` | `{id}`, `{project}` | `{id}` | `a-z 0-9 - .`, valid DNS labels |
+| `database.namePattern` | `{id_safe}`, `{project}` | `{id_safe}` | `a-z 0-9 _`, at most 63 bytes |
+| `dirPattern` | `{branch_slug}`, `{project}` | `{branch_slug}` | anything but `{ }` |
+
+The alias fills `{project}`, so `ship init` refuses an alias that would break a name
+(`my-app` in a database name, say).
 Coming from a ship with branch-named workspaces? See [MIGRATING.md](MIGRATING.md).
 
 ### What a workspace looks like on disk

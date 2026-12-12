@@ -3,6 +3,7 @@ pub mod detect;
 pub mod editor_launch;
 pub mod env_patch;
 pub mod local_branch;
+pub mod name_pattern;
 pub mod orphans;
 pub mod ports;
 pub mod remote_branch;

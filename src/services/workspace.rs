@@ -4,7 +4,7 @@ use crate::domain::ports as domain_ports;
 use crate::domain::remote_branch::{PullRequestBranchState, RemoteBranchAction};
 use crate::domain::removal::Removal;
 use crate::domain::workspace_id::{random_draw, WorkspaceId};
-use crate::domain::workspace_name::{resource_names, worktree_dir_relative, worktree_in_root};
+use crate::domain::workspace_name::{resource_names, worktree_in_root};
 use crate::errors::{Error, Result};
 use crate::schema::{
     DatabaseConfig, EnvConfig, EnvVarType, ExecutionRuntime, ProjectConfig, Workspace,
@@ -226,7 +226,7 @@ pub fn ensure_worktree(
     let worktrees = git::worktree_list(&pc.path).unwrap_or_default();
     let relative = match config::load_config()?.worktree_root {
         Some(root) => worktree_in_root(&root, &pc.path, branch),
-        None => worktree_dir_relative(&pc.worktree, alias, branch),
+        None => pc.worktree.dir_pattern.resolve(alias, branch),
     };
     let dir = worktree_dir_for(
         &worktrees,

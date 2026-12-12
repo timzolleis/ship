@@ -1,7 +1,7 @@
 use crate::commands::teardown as teardown_ui;
 use crate::domain::orphans::{self, OrphanQuery};
 use crate::domain::remote_branch::{self, RemoteBranchPolicy};
-use crate::domain::workspace_name::{resolve_pattern, worktree_in_root};
+use crate::domain::workspace_name::worktree_in_root;
 use crate::errors::{Error, Result};
 use crate::fmt::{bold, dim, green, red, yellow};
 use crate::prompt::{self, Unattended};
@@ -96,9 +96,8 @@ fn exit_code(all_ok: bool) -> ExitCode {
 /// Everything a worktree path for this project starts with: the dir pattern up
 /// to its first placeholder, resolved against the project root.
 fn worktree_prefix(alias: &str, pc: &ProjectConfig) -> WorktreePrefix {
-    let pattern = resolve_pattern(&pc.worktree.dir_pattern, &[("project", alias)]);
-    let head = pattern.split('{').next().unwrap_or_default();
-    WorktreePrefix::new(&resolve_path(&pc.path, head))
+    let head = pc.worktree.dir_pattern.head(alias);
+    WorktreePrefix::new(&resolve_path(&pc.path, &head))
 }
 
 /// The prefix of worktrees made under `worktreeRoot`: `<root>/<repo>/`.
@@ -266,10 +265,9 @@ fn collect_orphans(projects: &IndexMap<String, ProjectConfig>) -> Result<Scan> {
     let mut found = Vec::new();
     let mut skipped = Vec::new();
     for (alias, pc) in projects {
-        let vars = [("project", alias.as_str())];
-        let domain_pattern = resolve_pattern(&pc.worktree.proxy_domain_pattern, &vars);
+        let domains = pc.worktree.proxy_domain_pattern.matcher(alias);
         found.extend(
-            orphans::find_routes(&domain_pattern, &claimed_domains, &routes)
+            orphans::find_routes(&domains, &claimed_domains, &routes)
                 .into_iter()
                 .map(|r| Orphan {
                     project: alias.clone(),
@@ -299,9 +297,9 @@ fn collect_orphans(projects: &IndexMap<String, ProjectConfig>) -> Result<Scan> {
                 continue;
             }
         };
-        let pattern = resolve_pattern(&db.name_pattern, &vars);
+        let db_names = db.name_pattern.matcher(alias);
         let query = OrphanQuery {
-            db_name_pattern: &pattern,
+            db_names: &db_names,
             source: &db.source,
             claimed: &claimed_dbs,
         };

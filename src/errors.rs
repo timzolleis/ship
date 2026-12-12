@@ -10,6 +10,11 @@ fn shell_exec_message(command: &str, stderr: &str) -> String {
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error(
+        "Project '{alias}' can't name its workspaces: {problem}. Pick another alias with --alias."
+    )]
+    InvalidProjectNames { alias: String, problem: String },
+
     #[error("Port name '{name}' can't be used: lowercase letters, digits, '-' and '_', starting with a letter.")]
     InvalidPortName { name: String },
 
@@ -26,7 +31,7 @@ pub enum Error {
     ParseConfig { file: String, detail: String },
 
     #[error(
-        "config.json doesn't match this ship ({detail}). Run 'ship init' to re-register, or migrate it: https://github.com/timzolleis/ship/blob/main/MIGRATING.md"
+        "config.json is invalid: {detail}.\n  Fix it, re-run 'ship init', or if it comes from an older ship: https://github.com/timzolleis/ship/blob/main/MIGRATING.md"
     )]
     ConfigOutdated { detail: String },
 

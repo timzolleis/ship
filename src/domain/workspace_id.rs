@@ -41,6 +41,12 @@ impl WorkspaceId {
         )
     }
 
+    /// The longest id ship can draw: what a name pattern is checked with.
+    pub fn longest() -> WorkspaceId {
+        let longest = |words: &[&'static str]| *words.iter().max_by_key(|w| w.len()).unwrap();
+        WorkspaceId(format!("{}-{}", longest(&ADJECTIVES), longest(&NOUNS)))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

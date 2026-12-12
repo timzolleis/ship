@@ -263,6 +263,18 @@ pub fn ensure_worktree(
 
 // -- provision --------------------------------------------------------------
 
+/// Fails when the project has a database and its server doesn't answer. Runs
+/// before anything is created — `ship create` calls it before making the
+/// worktree, so a stopped container leaves nothing behind.
+pub fn check_database(pc: &ProjectConfig) -> Result<()> {
+    match &pc.database {
+        Some(d) if !database::ping(DbTarget::from(d)) => Err(Error::DatabaseUnreachable {
+            runtime: runtime_label(d),
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// The project's database and this workspace's name in it; None when the
 /// project has no database.
 fn database_of<'a>(
@@ -281,7 +293,6 @@ fn allocate(
     pc: &ProjectConfig,
     worktree: &str,
     bare: Option<&WorkspaceFile>,
-    db_reachable: bool,
 ) -> Result<WorkspaceFile> {
     let _lock = config::Lock::take(&config::config_dir())?;
     let live = ids_of_others(worktree)?;
@@ -291,10 +302,9 @@ fn allocate(
         let names = resource_names(&pc.worktree, pc.database.as_ref(), alias, id);
         live.contains(id)
             || routes.iter().any(|r| r.serves(&names.proxy_domain))
-            || (db_reachable
-                && target
-                    .zip(names.db_name.as_deref())
-                    .is_some_and(|(t, name)| database::exists(t, name)))
+            || target
+                .zip(names.db_name.as_deref())
+                .is_some_and(|(t, name)| database::exists(t, name))
     };
     let id = match bare {
         // A bare workspace keeps its id unless an orphan took its names since.
@@ -370,15 +380,7 @@ pub fn provision(input: &ProvisionInput) -> Result<ProvisionOutcome> {
     }
 
     // Fail before any mutation when the database is down.
-    let db_reachable = pc
-        .database
-        .as_ref()
-        .is_none_or(|d| database::ping(DbTarget::from(d)));
-    if let (false, Some(d)) = (db_reachable, &pc.database) {
-        return Err(Error::DatabaseUnreachable {
-            runtime: runtime_label(d),
-        });
-    }
+    check_database(pc)?;
 
     let mut events: Vec<StepEvent<ProvisionStep>> = Vec::new();
     let (file, registered) = match existing {
@@ -390,7 +392,7 @@ pub fn provision(input: &ProvisionInput) -> Result<ProvisionOutcome> {
             (updated, false)
         }
         bare => {
-            let file = allocate(alias, pc, worktree, bare.as_ref(), db_reachable)?;
+            let file = allocate(alias, pc, worktree, bare.as_ref())?;
             workspace_file::write(worktree, &file)?;
             (file, true)
         }

@@ -5,7 +5,8 @@ use crate::fmt::{blue, bold, dim, green, red, yellow};
 use crate::prompt::{self, Unattended};
 use crate::services::env::PatchResult;
 use crate::services::workspace::{
-    ensure_worktree, provision, ProvisionInput, ProvisionOutcome, ProvisionStep, Status, StepEvent,
+    check_database, ensure_worktree, provision, ProvisionInput, ProvisionOutcome, ProvisionStep,
+    Status, StepEvent,
 };
 use crate::services::{config, editor};
 use crate::ui::{self, Row, Table};
@@ -245,7 +246,11 @@ fn run_inner(
         None => prompt::input("Branch name:", None, "<branch>")?,
     };
 
-    // 3. Worktree, then provision it.
+    // 3. Worktree, then provision it. A stopped database fails here, before
+    // the worktree exists, so the retry starts clean.
+    if !bare {
+        check_database(&project_config)?;
+    }
     println!();
     let mut lead = Vec::new();
     let worktree = ensure_worktree(

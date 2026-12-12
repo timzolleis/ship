@@ -1,5 +1,5 @@
 use crate::commands::list;
-use crate::domain::workspace_locate::locate_workspace;
+use crate::domain::workspace_locate::find_workspace;
 use crate::errors::{Error, Result};
 use crate::fmt::bold;
 use crate::prompt;
@@ -27,21 +27,22 @@ fn split_args(first: Option<&str>, second: Option<&str>) -> (Option<String>, Str
     }
 }
 
-/// Domain locate (cwd / branch) with interactive picker fallback. The picker
-/// only fires when no branch query was given and cwd did not match — a branch
-/// query that matches nothing is an error.
+/// The queried workspace, else the one you are in, else a picker. A query that
+/// matches nothing is an error, never a picker.
 fn resolve_workspace(
     branch_arg: Option<&str>,
     workspaces: &[Workspace],
     cwd: &str,
 ) -> Result<Workspace> {
-    if let Some(w) = locate_workspace(workspaces, cwd, branch_arg) {
-        return Ok(w.clone());
-    }
-    if let Some(branch) = branch_arg {
-        return Err(Error::WorkspaceNotFound {
-            query: branch.to_string(),
+    if let Some(query) = branch_arg {
+        return find_workspace(workspaces, query).cloned().ok_or_else(|| {
+            Error::WorkspaceNotFound {
+                query: query.to_string(),
+            }
         });
+    }
+    if let Some(w) = workspace_file::current(cwd)? {
+        return Ok(w);
     }
     if workspaces.is_empty() {
         return Err(Error::NoActiveWorkspaces);

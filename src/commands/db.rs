@@ -1,4 +1,3 @@
-use crate::domain::workspace_locate::locate_workspace;
 use crate::errors::{Error, Result};
 use crate::fmt::bold;
 use crate::services::database::{self, DbTarget};
@@ -24,8 +23,7 @@ pub fn run_exec(sql: &str) -> ExitCode {
 }
 
 fn exec_inner(sql: &str) -> Result<()> {
-    let workspaces = workspace_file::scan_all()?;
-    let Some(workspace) = locate_workspace(&workspaces, &cwd_string(), None) else {
+    let Some(workspace) = workspace_file::current(&cwd_string())? else {
         return Err(Error::NotInWorkspace);
     };
 

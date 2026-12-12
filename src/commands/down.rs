@@ -2,7 +2,7 @@ use crate::commands::teardown;
 use crate::domain::remote_branch::{
     self, PullRequestBranchState, RemoteBranchAction, RemoteBranchPolicy,
 };
-use crate::domain::workspace_locate::locate_workspace;
+use crate::domain::workspace_locate::find_workspace;
 use crate::errors::{Error, Result};
 use crate::fmt::{bold, dim, green, red, yellow};
 use crate::prompt::{self, Unattended};
@@ -96,7 +96,7 @@ fn run_inner(
             .filter(|w| &w.project == project)
             .cloned()
             .collect();
-        match locate_workspace(&in_project, "", Some(query)) {
+        match find_workspace(&in_project, query) {
             Some(w) => vec![Target::pending(w.clone())],
             None => {
                 return Err(Error::WorkspaceNotFound {
@@ -105,10 +105,8 @@ fn run_inner(
             }
         }
     } else {
-        let cwd = cwd_string();
-
-        if let Some(w) = locate_workspace(&workspaces, &cwd, None) {
-            vec![Target::pending(w.clone())]
+        if let Some(w) = workspace_file::current(&cwd_string())? {
+            vec![Target::pending(w)]
         } else if !workspaces.is_empty() {
             let candidates: Vec<&Workspace> = match &project_opt {
                 Some(p) => workspaces.iter().filter(|w| &w.project == p).collect(),

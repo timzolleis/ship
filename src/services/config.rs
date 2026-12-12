@@ -157,9 +157,3 @@ pub fn add_project(alias: &str, project: ProjectConfig) -> Result<()> {
         c.projects.insert(alias.to_string(), project);
     })
 }
-
-/// `workspaces.json`, the registry from before workspace files. Read once by
-/// `workspace_file::migrate_registry`, then moved aside.
-pub fn legacy_registry_path() -> PathBuf {
-    config_dir().join("workspaces.json")
-}

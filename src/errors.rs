@@ -79,13 +79,13 @@ pub enum Error {
     #[error("No workspace found for '{query}'. Run 'ship ls' to see active workspaces.")]
     WorkspaceNotFound { query: String },
 
-    #[error("No active workspaces. Create one with 'ship create <project> <branch>'.")]
+    #[error("No active workspaces. Create one with 'ship create <project> <branch>', or run 'ship provision' in a worktree.")]
     NoActiveWorkspaces,
 
     #[error("No projects registered. Register one with 'ship init'.")]
     NoProjects,
 
-    #[error("Not inside a workspace. Run this from a workspace directory.")]
+    #[error("Not inside a workspace. Run this from a provisioned worktree ('ship provision' sets one up).")]
     NotInWorkspace,
 
     #[error(

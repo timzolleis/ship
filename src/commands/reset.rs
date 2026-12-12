@@ -1,4 +1,3 @@
-use crate::domain::workspace_locate::locate_workspace;
 use crate::errors::{Error, Result};
 use crate::fmt::{bold, green};
 use crate::services::workspace::{reset_database, ResetStep};
@@ -15,8 +14,7 @@ pub fn run() -> ExitCode {
 }
 
 fn run_inner() -> Result<()> {
-    let workspaces = workspace_file::scan_all()?;
-    let Some(workspace) = locate_workspace(&workspaces, &cwd_string(), None).cloned() else {
+    let Some(workspace) = workspace_file::current(&cwd_string())? else {
         return Err(Error::NotInWorkspace);
     };
 

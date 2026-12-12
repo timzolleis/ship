@@ -17,7 +17,8 @@ use std::process::ExitCode;
 // ---------------------------------------------------------------------------
 
 struct RenderContext {
-    branch: String,
+    /// The branch, or `(id)` on a detached HEAD.
+    label: String,
     id: String,
     worktree_dir: String,
     /// Workspace database and the source it clones; None without a database.
@@ -74,7 +75,7 @@ fn warn_line(label: &str, detail: &str) -> String {
 fn render_event(e: &StepEvent<ProvisionStep>, ctx: &RenderContext) -> Vec<String> {
     match e.step {
         ProvisionStep::Probe => vec![format!("  {} Resuming partial setup...", yellow("↻"))],
-        ProvisionStep::Register => vec![ok_line("Workspace", &bold(&ctx.id))],
+        ProvisionStep::WorkspaceFile => vec![ok_line("Workspace", &bold(&ctx.id))],
         ProvisionStep::SyncBase => {
             if e.status == Status::Warning {
                 return vec![warn_line("Base sync", e.detail.as_deref().unwrap_or(""))];
@@ -93,12 +94,12 @@ fn render_event(e: &StepEvent<ProvisionStep>, ctx: &RenderContext) -> Vec<String
         ProvisionStep::Worktree => {
             if e.status == Status::SkippedExisting {
                 vec![
-                    skip_line("Branch", &ctx.branch),
+                    skip_line("Branch", &ctx.label),
                     skip_line("Worktree", &dim(&ctx.worktree_dir)),
                 ]
             } else {
                 vec![
-                    ok_line("Branch", &bold(&ctx.branch)),
+                    ok_line("Branch", &bold(&ctx.label)),
                     ok_line("Worktree", &dim(&ctx.worktree_dir)),
                 ]
             }
@@ -330,7 +331,7 @@ fn provision_and_print(
     let w = &outcome.workspace;
 
     let ctx = RenderContext {
-        branch: w.label(),
+        label: w.label(),
         id: w.file.id.to_string(),
         worktree_dir: w.path.clone(),
         database: w

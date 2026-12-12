@@ -42,7 +42,7 @@ src/
 │   ├── remote_branch.rs # Safe default vs explicit remote-branch deletion policy
 │   ├── session_slug.rs  # Agent session dir name ↔ path (a `-` is a literal or a `/`)
 │   ├── workspace_id.rs      # WorkspaceId: adjective-noun words drawn once, never derived from the branch
-│   ├── workspace_locate.rs  # cwd/branch-or-id query → workspace resolution
+│   ├── workspace_locate.rs  # branch-or-id query → workspace (the cwd one comes from workspace_file::current)
 │   └── workspace_name.rs    # Resource names from the id, worktree dir from the branch, {placeholder} patterns (both directions)
 ├── services/            # IO layer — plain module functions
 │   ├── shell.rs         # Subprocess exec (captured, interactive, sh -c in dir)
@@ -79,7 +79,7 @@ skills/ship/SKILL.md     # Agent skill, installed with `npx skills add timzollei
 - **Formatting**: import from `src/fmt.rs`. Never define local ANSI helpers. Color is dropped automatically when stdout isn't a TTY or `NO_COLOR` is set.
 - **Aligned columns**: build `ui::Row`s and let `ui::Table` measure them. It ignores ANSI codes, so cells may arrive pre-colored. Hand-rolled `{:<22}` padding breaks on long values — that's what it replaced. Every listing and picker titles its columns the way `ship ls` does: a dimmed uppercase header row, no `───` rules. `Picker::header` lines titles up past the pointer and checkbox; a static table measures its header with `Table::widen`.
 - **Workspace order**: every listing sorts with `Workspace::listing_order` (project, then branch). The scan returns `git worktree list` order; only what is shown gets sorted.
-- **A workspace is a worktree with a file**: `.ship/workspace.json` (`WorkspaceFile`: id, ports, names) is the only workspace state; `Workspace` adds project, branch and path from `git worktree list` at read time. There is no registry to fall out of step: a worktree deleted outside ship vanishes from `workspace_file::scan`, and its database and route become orphans for `gc --orphans`. Never cache the scan — it is ~25 ms for every project.
+- **A workspace is a worktree with a file**: `.ship/workspace.json` (`WorkspaceFile`: id, ports, names) is the only workspace state; `Workspace` adds project, branch and path from `git worktree list` at read time. There is no registry to fall out of step: a worktree deleted outside ship vanishes from `workspace_file::scan`, and its database and route become orphans for `gc --orphans`. Never cache the scan — it is ~25 ms for every project. The workspace you are in needs no scan: `workspace_file::current` reads the file at the checkout's root.
 - **Names come from the id, never the branch**: `resource_names` derives the db name and domain from `WorkspaceId`, drawn once in `provision`. T3 Code renames the branch after the first message; nothing moves. Only `ship create`'s worktree dir uses the branch. Legacy `{branch_slug}` patterns are rewritten to `{id}` on load (`schema::id_placeholders`).
 - **One provisioner**: `services::workspace::provision` takes a worktree path, nothing else about how it was made. `create`, `provision` and `up` all call it; `create` is `ensure_worktree` + `provision`. It probes before it creates, so any caller can run it again.
 - **Slow list data**: give the row a `.pending()` cell and feed `Picker::stream` a `Receiver`. The list draws at once, a spinner holds the column, and each result swaps in. `services::github::look_up_stream` is the reference producer.

@@ -104,7 +104,8 @@ fn copy_detail(outcomes: &[CopyOutcome]) -> String {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ProvisionStep {
     Probe,
-    Register,
+    /// The workspace file: id, ports and names drawn and written.
+    WorkspaceFile,
     SyncBase,
     Worktree,
     Database,
@@ -416,7 +417,7 @@ pub fn provision(input: &ProvisionInput) -> Result<ProvisionOutcome> {
 
     events.push(if registered {
         step(
-            ProvisionStep::Register,
+            ProvisionStep::WorkspaceFile,
             Status::Done,
             Some(file.id.to_string()),
         )
@@ -558,7 +559,7 @@ fn provision_bare(
         file
     };
     events.push(step(
-        ProvisionStep::Register,
+        ProvisionStep::WorkspaceFile,
         Status::Done,
         Some(file.id.to_string()),
     ));

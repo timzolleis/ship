@@ -89,6 +89,24 @@ pub fn scan(projects: &IndexMap<String, ProjectConfig>) -> Result<Vec<Workspace>
     Ok(found)
 }
 
+/// The workspace whose worktree holds `dir`, read from that worktree's own
+/// file — no scan. None in a main checkout, outside every project, and in a
+/// worktree never provisioned.
+pub fn current(dir: &str) -> Result<Option<Workspace>> {
+    let Ok(Checkout::Worktree { alias, root, .. }) = checkout_of(dir) else {
+        return Ok(None);
+    };
+    let Some(file) = read(&root)? else {
+        return Ok(None);
+    };
+    Ok(Some(Workspace {
+        project: alias,
+        branch: git::current_branch(&root)?,
+        path: root,
+        file,
+    }))
+}
+
 /// Every provisioned workspace of every registered project.
 pub fn scan_all() -> Result<Vec<Workspace>> {
     scan(&config::load_config()?.projects)
@@ -167,7 +185,7 @@ struct LegacyEntry {
 /// that lock (`provision` does). The registry only ever goes away, so once it
 /// has, the calls nested under the lock return before locking.
 pub fn migrate_registry() -> Result<()> {
-    let registry = config::legacy_registry_path();
+    let registry = config::config_dir().join("workspaces.json");
     if !registry.exists() {
         return Ok(());
     }

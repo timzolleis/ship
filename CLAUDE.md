@@ -66,6 +66,7 @@ src/
     ├── create.rs        # `create`: worktree + provision; owns the provision render path shared with `provision` and `up`
     ├── provision.rs     # `provision [path]`: the one entry point every worktree-making tool calls
     └── teardown.rs      # Not a subcommand: shared teardown checklist for `down` and `gc`
+rex/                     # rex palette actions (ship.lua) + the new-session script; calls ship by full path
 skills/ship/SKILL.md     # Agent skill, installed with `npx skills add timzolleis/ship -g` — keep it in step with the CLI
 ```
 

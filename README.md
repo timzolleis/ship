@@ -271,9 +271,18 @@ main checkout itself. A detached HEAD is fine.
 together) queue on `.ship/.lock`; the second finds the work done. Handing out ids and
 ports runs under `~/.config/ship/.lock`, so parallel provisions never collide.
 
-**Hooking up a tool.** In T3 Code, set the project's worktree-created script to
-`ship provision`, blocking, so the agent starts in a ready workspace. In a terminal:
-`git worktree add ../x && ship provision ../x`.
+**Hooking up a tool.** Any tool that makes worktrees runs `ship provision <path>`
+once the worktree exists:
+
+- **T3 Code**: a project script with `runOnWorktreeCreate: true` and `async: false`
+  (so the agent waits for it), command `ship provision "$T3CODE_WORKTREE_PATH"`. T3
+  renames the branch after the first message; the workspace's names don't move.
+  When T3 deletes a settled thread's worktree, `ship gc --orphans` sweeps what it left.
+- **rex**: [`rex/`](rex/) has two palette actions. *Ship: New Workspace…* opens a
+  session whose first terminal runs `ship create`, then opens `ship up` and a shell
+  beside the agent. *Ship: Open Workspace…* opens or switches to a workspace's session.
+  Copy both files to `~/.config/rex/` and add `require("ship")` to `init.lua`.
+- **By hand**: `git worktree add ../x && ship provision ../x`.
 
 ### `ship down` and `ship gc`
 

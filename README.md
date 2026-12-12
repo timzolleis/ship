@@ -299,9 +299,12 @@ why: `kept — 2 unpushed commits`.
   and migrates the affected projects afterwards.
 - **`ship gc --orphans`** lists every route matching a project's `proxyDomainPattern`
   and every database on its server matching `database.namePattern` that no workspace
-  claims, with ports and sizes, all pre-checked. These are what a worktree deleted
-  outside ship (T3 Code removes settled threads' worktrees itself) leaves behind. An
-  unreachable server is skipped, not treated as empty.
+  claims, with ports and sizes. These are what a worktree deleted outside ship (T3 Code
+  removes settled threads' worktrees itself) leaves behind. A pattern only proves
+  shape, so only names holding a word pair ship draws (`swift-otter`) are pre-checked,
+  and only those go with `--force`; a hand-added route like `console.znb.localhost` or a
+  name from before ids is listed for you to pick. An unreachable server is skipped, not
+  treated as empty.
 - **`ship gc --sessions`** finds coding-agent transcript directories whose flattened
   path falls under a project's worktree prefix but no longer exists on disk. Only paths
   ship could have created are considered.

@@ -1,6 +1,7 @@
 use crate::commands::teardown as teardown_ui;
 use crate::domain::orphans::{self, OrphanQuery};
 use crate::domain::remote_branch::{self, RemoteBranchPolicy};
+use crate::domain::workspace_id::WorkspaceId;
 use crate::domain::workspace_name::{resolve_pattern, worktree_in_root};
 use crate::errors::{Error, Result};
 use crate::fmt::{bold, dim, green, red, yellow};
@@ -233,6 +234,12 @@ impl Orphan {
         }
     }
 
+    /// Only a name ship drew is evidence ship made it; a hand-added route
+    /// (`console.znb.localhost`) or a pre-id name matches the pattern too.
+    fn drawn(&self) -> bool {
+        WorkspaceId::names_drawn(self.name())
+    }
+
     fn kind(&self) -> &'static str {
         match self.resource {
             Resource::Database(_) => "database",
@@ -368,8 +375,8 @@ fn orphan_row(o: &Orphan) -> Row<Orphan> {
     }
 }
 
-/// Checkbox picker over the orphans, every one checked — nothing claims them —
-/// then one confirm for the whole set.
+/// Checkbox picker over the orphans, the ones ship drew checked, then one
+/// confirm for the whole set.
 fn pick_orphans(
     orphans: &[Orphan],
     projects: &IndexMap<String, ProjectConfig>,
@@ -377,7 +384,7 @@ fn pick_orphans(
     let sizes = size_stream(orphans, projects);
     let rows = orphans
         .iter()
-        .map(|o| orphan_row(o).checked(true))
+        .map(|o| orphan_row(o).checked(o.drawn()))
         .collect();
 
     let picked = Picker::new("Select orphans to remove", rows)
@@ -440,14 +447,19 @@ fn sweep_orphans(force: bool, dry_run: bool) -> Result<ExitCode> {
     if dry_run {
         let rows: Vec<Row<Orphan>> = orphans.iter().map(orphan_row).collect();
         let table = Table::measure(&rows);
-        for r in &rows {
-            println!("  {} {}", table.line(r, ""), yellow("→ would remove"));
+        for (r, o) in rows.iter().zip(&orphans) {
+            let verdict = if o.drawn() {
+                yellow("→ would remove")
+            } else {
+                dim("→ keep: not a name ship drew; pick it without --force")
+            };
+            println!("  {} {}", table.line(r, ""), verdict);
         }
         return Ok(ExitCode::SUCCESS);
     }
 
     let picked = if force {
-        orphans
+        orphans.into_iter().filter(Orphan::drawn).collect()
     } else {
         pick_orphans(&orphans, &projects)?
     };

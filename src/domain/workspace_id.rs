@@ -39,6 +39,17 @@ impl WorkspaceId {
         valid.then(|| WorkspaceId(raw.to_string()))
     }
 
+    /// True when `name` contains an adjective-noun pair ship draws, joined
+    /// by `-` (a domain label) or `_` (a database name): evidence ship made
+    /// it, where matching a pattern only proves shape. `console` or a legacy
+    /// branch slug is not.
+    pub fn names_drawn(name: &str) -> bool {
+        name.split(['.', '_', '-'])
+            .collect::<Vec<_>>()
+            .windows(2)
+            .any(|w| ADJECTIVES.contains(&w[0]) && NOUNS.contains(&w[1]))
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -87,6 +98,17 @@ const NOUNS: [&str; 64] = [
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawn_names_are_told_from_hand_made_ones() {
+        let id = WorkspaceId::from_draw(7);
+        assert!(WorkspaceId::names_drawn(&format!("{id}.znb.localhost")));
+        assert!(WorkspaceId::names_drawn(&format!("znb_{}", id.safe())));
+        assert!(!WorkspaceId::names_drawn("console.znb.localhost"));
+        assert!(!WorkspaceId::names_drawn(
+            "feat-web-models.statistics.localhost"
+        ));
+    }
 
     #[test]
     fn draws_two_words_joined_by_a_dash() {

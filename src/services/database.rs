@@ -29,10 +29,19 @@ fn db_err(op: &str, database: &str, e: Error) -> Error {
     }
 }
 
+/// `--force` ends the sessions still connected (a dev server left running in
+/// a deleted worktree), which would otherwise make the drop fail and strand
+/// the database. Servers before Postgres 13 don't know it; they get the plain
+/// drop.
 pub fn drop_db(t: DbTarget, db: &str) -> Result<()> {
-    runner::run(t.runtime, "dropdb", &["--if-exists", "-U", t.user, db])
-        .map(|_| ())
-        .map_err(|e| db_err("drop", db, e))
+    runner::run(
+        t.runtime,
+        "dropdb",
+        &["--if-exists", "--force", "-U", t.user, db],
+    )
+    .or_else(|_| runner::run(t.runtime, "dropdb", &["--if-exists", "-U", t.user, db]))
+    .map(|_| ())
+    .map_err(|e| db_err("drop", db, e))
 }
 
 fn quote_ident(name: &str) -> String {

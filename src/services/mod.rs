@@ -14,3 +14,4 @@ pub mod shell;
 pub mod sync;
 pub mod updater;
 pub mod workspace;
+pub mod workspace_file;

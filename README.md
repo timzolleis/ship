@@ -1,8 +1,9 @@
 # ship
 
-One command per branch. `ship create` gives a branch its own git worktree, its own
-Postgres database cloned from your dev data, patched `.env` files, an HTTPS URL, and
-your editor open on it. `ship down` takes it all away again.
+One command per worktree. `ship provision` gives a git worktree its own Postgres
+database cloned from your dev data, patched `.env` files, its own ports and an HTTPS
+URL — whoever made the worktree: `ship create`, an agent app like T3 Code, a terminal
+multiplexer, or plain `git worktree add`. `ship down` takes it all away again.
 
 Written in Rust. Single ~2 MB static binary, no runtime.
 
@@ -10,17 +11,19 @@ Written in Rust. Single ~2 MB static binary, no runtime.
 
 | Capability | How |
 |---|---|
-| **Isolated worktrees** | `ship create ep tim/ep-241` checks out the branch at `../elternportal-tim-ep-241/` next to your main repo. |
-| **Cloned databases** | Each workspace gets `ep_tim_ep_241`, a template copy of your source database (`pg_dump \| psql` when the source is in use). Reset it any time. |
+| **One provisioner** | `ship provision` sets up any worktree of a registered project, so every tool that makes worktrees goes through one command. `ship create ep tim/ep-241` is `git worktree add` plus `ship provision`. |
+| **Names that never move** | Each workspace gets a random id like `swift-otter`. Its database, URL and ports come from the id, not the branch, so renaming the branch (T3 Code does, after the first message) moves nothing. Detached-HEAD worktrees work too. |
+| **State lives in the worktree** | `.ship/workspace.json` holds the id, ports and names. There is no registry: `ship ls` reads `git worktree list`, so a worktree deleted behind ship's back simply stops being listed. |
+| **Cloned databases** | Each workspace gets `ep_swift_otter`, a template copy of your source database (`pg_dump \| psql` when the source is in use). Reset it any time. |
 | **Patched `.env` files** | Database names, proxy origins and callback URLs are rewritten per workspace; everything else is copied verbatim. Handling is configured per file and per variable. |
 | **Local state carried over** | Gitignored files a checkout can't bring (sqlite databases, certs, fixtures) are copied into the new worktree. |
-| **HTTPS for every branch** | A Caddy container serves `https://tim-ep-241.ep.localhost` and proxies to the port ship allocated. Trust the CA once, no browser warnings after. |
+| **HTTPS for every workspace** | A Caddy container serves `https://swift-otter.ep.localhost` and proxies to the port ship allocated. Trust the CA once, no browser warnings after. |
 | **Custom command sequences** | Per project: an ordered `install` scope, a `db` scope (migrate, seed) and a `dev` scope. `PORT` is set and `{port}` is substituted. Blank line ends a scope during `ship init`. |
 | **Named ports** | A project that runs more than one server (web + API) declares extra ports, e.g. `api`. Each workspace gets its own `api` port next to the routed one, as `API_PORT` and `{port:api}`, so two workspaces never fight over `:3000`. |
-| **Idempotent, resumable create** | Every resource is probed first. A create that died halfway picks up where it stopped, and a finished one just re-opens the editor. |
+| **Idempotent, resumable provision** | Every resource is probed first. A run that died halfway picks up where it stopped, and a finished one changes nothing. Concurrent runs queue on a lock, so two worktrees never get the same id or port. |
 | **Fresh base** | A new worktree branches from the just-fetched `origin/main` (or `origin/<base>`); the main checkout is left alone. |
 | **PR-aware listing and cleanup** | `ship ls` streams PR status from `gh` into the table. `ship gc` preselects workspaces whose PR is merged and tears them down, remote branch included. |
-| **Orphan sweeps** | `gc --databases` drops databases no workspace claims. `gc --sessions` deletes Claude Code and Pi transcripts whose worktree is gone. |
+| **Orphan sweeps** | `gc --orphans` removes databases and routes no workspace claims — what a worktree deleted outside ship left behind. `gc --sessions` deletes Claude Code and Pi transcripts whose worktree is gone. |
 | **Agent transcript cleanup** | Teardown removes the worktree's coding-agent session directories so transcripts don't pile up for dead branches. Toggle with `ship config sessions off`. |
 | **Editor integration** | Detects `$VISUAL`/`$EDITOR`, then Zed, Cursor, VS Code, Sublime, then nvim/vim/vi. Remembers what worked. |
 | **Self-updating** | `ship update` swaps the binary for the latest GitHub release. A background check runs at most hourly and prints a one-line notice when you're behind. |
@@ -72,7 +75,10 @@ ship create ep tim/ep-241
 
 # 4. Work in it
 cd ../elternportal-tim-ep-241
-ship up --open              # dev server + https://tim-ep-241.ep.localhost
+ship up --open              # dev server + https://swift-otter.ep.localhost
+
+# Or: any worktree another tool made
+cd ~/.t3/worktrees/elternportal/t3-1234 && ship provision
 
 # 5. Tear it down when the PR is merged
 ship gc                     # or: ship down ep tim/ep-241
@@ -87,19 +93,17 @@ Project setup
   ship projects [--json]                List registered projects
   ship config show [alias] [--all] [--json]  Show env handling and copy paths with file line numbers
   ship config sessions [on|off]         Delete agent transcripts on teardown (default on)
-  ship config worktree-root [path|--clear]   Put new worktrees at <root>/<repo>/<branch_slug>
+  ship config worktree-root [path|--clear]   Put new worktrees from `ship create` at <root>/<repo>/<branch_slug>
 
 Workspace lifecycle
   ship create [project] [branch]        Create or resume a workspace
   ship create ep feat --base develop    Branch off a specific base
   ship create ep feat --no-editor       Don't open the editor (--editor forces it)
   ship create ep feat --bare            Worktree + copied files + .env (database URL empty) + install; no database, port or route
-  ship adopt                            Provision the worktree you are in (project and branch from git)
-  ship down [project] [branch]          Tear down (cwd workspace, or a picker)
+  ship provision [path] [--bare]        Provision a worktree (default: the one you are in); safe to repeat
+  ship down [project] [branch|id]       Tear down (cwd workspace, or a picker)
   ship down --force                     Skip confirmation and dirty-worktree checks
-  ship down --db-only                   Drop the database and route, keep the worktree
   ship ls [project] [--no-pr] [--json]  List workspaces (PR status streams in)
-  ship index [project] [--all] [--dry-run]   Register worktrees created outside ship
 
 Day to day
   ship up [--open]                      Start dev server + proxy (workspace or project root)
@@ -110,7 +114,7 @@ Day to day
 
 Cleanup
   ship gc [--force] [--dry-run] [--sync]     Tear down workspaces whose PR is merged
-  ship gc --databases [--force] [--dry-run]  Drop databases no workspace claims
+  ship gc --orphans   [--force] [--dry-run]  Remove databases and routes no workspace claims
   ship gc --sessions  [--force] [--dry-run]  Delete agent transcripts with no worktree left
 
 Proxy
@@ -205,71 +209,80 @@ worktree, the `copy` paths, the `.env` files copied as they are except `database
 vars, which are emptied (`DATABASE_URL=`) so migrations and tests can't reach the source
 database, and the `install` scope. `pnpm install` commands run with
 `--offline --frozen-lockfile` first and fall back to the command as written (about 5 s
-with a warm store). The workspace is registered with `bare: true`, so `ls`, `down` and
-`gc` see it; `ls` shows `bare` in the PORT column and `up` refuses it. Running
-`ship create` on it without `--bare` upgrades it: database, port, route, patched `.env`.
-Like a normal create, it is idempotent and resumes.
+with a warm store). Its workspace file has an id and `bare: true`, so `ls`, `down` and
+`gc` see it; `ls` shows `bare` in the PORT column. `ship provision` without `--bare`
+upgrades it, keeping its id: database, port, route, patched `.env`. `ship up` does the
+same before it starts the server.
 
 **Worktree root.** `ship config worktree-root ~/worktrees` sends every new
 worktree to `<root>/<repo>/<branch_slug>` (`<repo>` is the main checkout's directory
 name) instead of the project's `dirPattern`. `--clear` undoes it. A branch already
-checked out elsewhere is still adopted where it is.
+checked out elsewhere is provisioned where it is.
 
-**Concurrency.** Config files are written to a temp file and renamed, and
-`config.json` / `workspaces.json` changes run under a lock file
-(`~/.config/ship/.lock`), so parallel `ship create`s each keep their entry.
+What happens, in order: steps 1–2 make the worktree, the rest is `ship provision`.
 
-What happens, in order:
-
-1. **Probe.** Registry entry, worktree, database and proxy route are each checked. If all
-   four exist, ship prints the URL and offers to open the editor. If some exist, it
-   resumes and skips those steps. If the database server is unreachable, it stops
-   before touching anything.
-2. **Register** the workspace in `workspaces.json` first, so a crash later is visible to
-   `ship ls` and retryable.
-3. **Fetch base.** `git fetch`, then pick the start ref: the main checkout's upstream
+1. **Fetch base.** `git fetch`, then pick the start ref: the main checkout's upstream
    (`origin/main`), or `origin/<base>` with `--base`. The main checkout is not pulled,
    installed or migrated; that is `ship sync`. A failed fetch is a warning.
-4. **Worktree** at the configured `dirPattern`: an existing branch, or a new one from
+2. **Worktree** at the configured `dirPattern`: an existing branch, or a new one from
    the start ref, created with `--no-track` so `git push` never targets main. A branch
-   already checked out in another worktree (one another tool made, say) is adopted where it is.
-5. **Copy** the project's `copy` paths into the worktree. A missing source is a warning.
-6. **Env.** Each configured `.env` is copied and its variables rewritten. The changes
-   are printed as a before/after diff.
-7. **Database** and **install** run side by side. The database is a
-   `CREATE DATABASE ... TEMPLATE` copy of the source; while anything is connected to the
-   source, Postgres refuses that, and ship falls back to `createdb` + `pg_dump | psql`.
-8. **db** scope runs inside the worktree, migrating the clone.
-9. **Proxy route** is added to the Caddyfile and Caddy is reloaded.
-10. **Editor** opens. The first time, ship asks whether to always do this
-    (`autoOpenEditor`). Without a terminal it never opens, whatever the preference, so
-    agents don't get an editor window per workspace. `--editor` / `--no-editor` override
-    both.
+   already checked out in another worktree (one another tool made, say) is used where it is.
+3. **Provision** it, below. Then the **editor** opens. The first time, ship asks whether
+   to always do this (`autoOpenEditor`). Without a terminal it never opens, whatever
+   the preference, so agents don't get an editor window per workspace. `--editor` /
+   `--no-editor` override both.
 
-### `ship adopt`
-
-Run inside a worktree another tool made (an agent app, an IDE). ship reads the project
-from git (the main checkout behind `git rev-parse --git-common-dir`) and the branch from
-HEAD, then runs the same steps as `ship create` on that checkout: database clone,
-`.env` patching, ports, install, proxy route. It never fetches a base, never opens an
-editor and takes no arguments, so it fits a tool's worktree-created hook:
+### `ship provision`
 
 ```bash
-ship adopt                       # on worktree creation
-ship up                          # dev server
-ship down --db-only --force      # when the tool is done with the worktree: keeps the checkout
+ship provision                   # the worktree you are in
+ship provision ~/.t3/worktrees/ep/t3-1234
+ship provision --bare
 ```
 
-It fails in a checkout of a project ship doesn't know (run `ship init` in the main
-checkout first), in the main checkout itself, and on a detached HEAD. Like `create`, it
-is idempotent: a second run prints the existing workspace.
+Gives a worktree everything a workspace has. Whoever made the worktree calls it — an
+agent app's worktree hook, a multiplexer action, you after `git worktree add` — so
+there is one place that sets workspaces up and one place to look when it goes wrong.
+The project comes from git (the main checkout behind `git rev-parse
+--git-common-dir`). It never fetches and never opens an editor. It fails in a checkout
+of a project ship doesn't know (run `ship init` in the main checkout first) and in the
+main checkout itself. A detached HEAD is fine.
+
+1. **Probe.** The workspace file, database and proxy route are each checked. If all
+   exist, ship prints the URL and stops. If some exist, it resumes and skips those
+   steps. If the database server is unreachable, it stops before touching anything.
+2. **Workspace file.** A new workspace draws its id (`swift-otter`, from a word list
+   in the binary), its port and named ports, and derives its database name and domain
+   from the id. The draw skips any id a live workspace or an orphaned route or database
+   answers to, and any port something already listens on. It is written to
+   `.ship/workspace.json` before anything else, so a crash later is visible to
+   `ship ls` and retryable. `.ship/` holds a `.gitignore` of `*`, so `git status` stays
+   clean.
+3. **Copy** the project's `copy` paths into the worktree. A missing source is a warning.
+4. **Env.** Each configured `.env` is copied and its variables rewritten. The changes
+   are printed as a before/after diff.
+5. **Database** and **install** run side by side. The database is a
+   `CREATE DATABASE ... TEMPLATE` copy of the source; while anything is connected to the
+   source, Postgres refuses that, and ship falls back to `createdb` + `pg_dump | psql`.
+6. **db** scope runs inside the worktree, migrating the clone.
+7. **Proxy route** is added to the Caddyfile and Caddy is reloaded.
+
+**Concurrency.** Two runs on one worktree (a setup hook and a `ship up` starting
+together) queue on `.ship/.lock`; the second finds the work done. Handing out ids and
+ports runs under `~/.config/ship/.lock`, so parallel provisions never collide.
+
+**Hooking up a tool.** In T3 Code, set the project's worktree-created script to
+`ship provision`, blocking, so the agent starts in a ready workspace. In a terminal:
+`git worktree add ../x && ship provision ../x`.
 
 ### `ship down` and `ship gc`
 
 Both run the same checklist per workspace, live: proxy route, database, worktree,
-local branch, remote branch (gc only), agent sessions. A step that fails is shown as a
-warning and the registry entry stays, so the next run retries it. Steps skip what is
-already gone.
+local branch, remote branch, agent sessions. A step that fails is shown as a warning.
+Until the worktree is gone the workspace stays listed, so the next run retries it;
+whatever is left after the worktree went is an orphan for `ship gc --orphans`. Steps
+skip what is already gone, and a database still in use (a dev server left running) is
+dropped with `dropdb --force`.
 
 The local branch is deleted only when that loses nothing: every commit on it is also on
 another branch, a tag, or a remote, or its PR is closed or merged (a squash merge leaves
@@ -278,14 +291,17 @@ why: `kept — 2 unpushed commits`.
 
 - **`ship down`** inside a worktree tears down that one. Outside, with no arguments, it
   opens a multi-select picker over every workspace with PR status filling in as `gh`
-  answers. `--db-only` drops only the database and route.
+  answers. `ship down <project> <branch-or-id>` names one; the id works for a
+  detached HEAD.
 - **`ship gc`** looks up every workspace's PR first, then opens the picker with merged
   ones pre-checked. It forces the worktree removal and deletes the remote branch.
   `--force` skips the picker and takes exactly the merged set. `--sync` fast-forwards
   and migrates the affected projects afterwards.
-- **`ship gc --databases`** lists every database on each project's server that matches
-  its `database.namePattern` but is claimed by no workspace, with sizes, and lets you drop
-  them. Nothing is pre-checked. An unreachable server is skipped, not treated as empty.
+- **`ship gc --orphans`** lists every route matching a project's `proxyDomainPattern`
+  and every database on its server matching `database.namePattern` that no workspace
+  claims, with ports and sizes, all pre-checked. These are what a worktree deleted
+  outside ship (T3 Code removes settled threads' worktrees itself) leaves behind. An
+  unreachable server is skipped, not treated as empty.
 - **`ship gc --sessions`** finds coding-agent transcript directories whose flattened
   path falls under a project's worktree prefix but no longer exists on disk. Only paths
   ship could have created are considered.
@@ -294,28 +310,22 @@ All three modes accept `--dry-run`.
 
 ### `ship up`
 
-Run inside a workspace or the project root. Starts the proxy container if it isn't
+Run inside a worktree or the project root. In a worktree it runs `ship provision`
+first — a no-op when it is already provisioned. Starts the proxy container if it isn't
 running, ensures the route, prints the URL, then runs the `dev` scope in order. All
 but the last command run to completion; the last one is the server and blocks. Every
 command gets `PORT` set to the workspace port, and one `<NAME>_PORT` per named port
 (`api` → `API_PORT`, `admin-api` → `ADMIN_API_PORT`); `{port}` and `{port:<name>}` are
 substituted, and an unknown name fails before anything runs. A port the project named
-after the workspace was created is allocated here and saved.
+after the workspace was provisioned is allocated here and saved.
 `--open` opens the browser two seconds in. A dev server that exits nonzero does not
 fail `ship up`.
-
-The domain follows the branch: when the worktree's branch was renamed since the
-workspace was made, `ship up` moves it to the new branch's domain. The old route goes,
-`proxy_url` vars in the worktree's `.env` files point at the new domain, and the
-registry entry takes the new branch. The database keeps its name. Two branches that
-slug alike (`feat/a-b`, `feat-a-b`) fail the move with `Route ... already exists`; a
-server already running keeps the old URL until the next `ship up`.
 
 ### `ship open`
 
 ```bash
 ship open                      # current workspace in the editor
-ship open 241                  # fuzzy branch: exact, then */241, then substring
+ship open 241                  # branch or id: exact, then */241, then substring
 ship open tim/ep-241 url       # that workspace's HTTPS URL
 ship open db                   # psql into the current workspace's database
 ```
@@ -332,19 +342,18 @@ Outside a workspace with no branch given, a picker appears.
   install and migrate the source database when HEAD moved. `ship gc --sync` calls it
   for you; `ship create` does not.
 
-### `ship ls`, `ship projects`, `ship index`
+### `ship ls`, `ship projects`
 
-- **`ship ls [project]`** prints project, branch, port and PR. The table draws at once and
-  each PR cell swaps in as `gh` answers. `--no-pr` skips the lookup. `--json` prints each
-  workspace as stored plus `pr` (waiting for `gh`).
+- **`ship ls [project]`** prints project, branch (the id in parentheses for a detached
+  HEAD), port and PR. It reads every project's `git worktree list` and each worktree's
+  `.ship/workspace.json`. The table draws at once and each PR cell swaps in as `gh`
+  answers. `--no-pr` skips the lookup. `--json` prints each workspace's file, project,
+  branch and path, plus `pr` (waiting for `gh`).
 - **`ship projects`** lists registered aliases with their paths and database containers.
   `--json` prints alias, path, domain, port and whether it has a database.
 - **`ship config show --json`** prints the stored config of the current project (or
   `alias`, or `--all`; outside a project, every project). It fails when `config.json`
   does not parse, which makes it the check after a hand edit.
-- **`ship index`** finds worktrees under a project that ship didn't create, derives their
-  database name and domain from the project's patterns, reports whether the database
-  and route already exist, and registers them so `ls`, `down` and `gc` see them.
 
 ### `ship proxy`
 
@@ -352,7 +361,7 @@ Ship runs Caddy 2 in a container named `ship-proxy` on ports 80 and 443 with the
 Caddyfile from `~/.config/ship/` mounted read-only.
 
 ```
-Browser → https://tim-ep-241.ep.localhost
+Browser → https://swift-otter.ep.localhost
        → ship-proxy (Caddy, ports 80/443, auto TLS)
        → reverse_proxy host.docker.internal:5175
        → your dev server
@@ -374,19 +383,22 @@ version check when the last one is older than an hour, and prints
 
 ## How ship names things
 
-Everything derives from the project alias and the branch name:
+A workspace's resources derive from the project alias and the workspace id, drawn once
+when it is provisioned. Only the worktree directory `ship create` picks follows the
+branch:
 
-| Thing | Default pattern | `ep` + `tim/ep-241` |
+| Thing | Default pattern | `ep`, id `swift-otter`, branch `tim/ep-241` |
 |---|---|---|
-| Worktree | `../<repo-dir>-{branch_slug}/` | `../elternportal-tim-ep-241/` |
-| Database | `{alias}_{branch_slug_safe}` | `ep_tim_ep_241` |
-| Proxy domain | `{branch_slug}.{alias}.localhost` | `tim-ep-241.ep.localhost` |
+| Worktree (`ship create`) | `../<repo-dir>-{branch_slug}/` | `../elternportal-tim-ep-241/` |
+| Database | `{alias}_{id_safe}` | `ep_swift_otter` |
+| Proxy domain | `{id}.{alias}.localhost` | `swift-otter.ep.localhost` |
 | Root route | `{alias}.localhost` | `ep.localhost` |
 | Port | next free from 5174, root route first | `5175` |
 
-`branch_slug` turns `/` into `-`. `branch_slug_safe` lowercases and turns every
-non-alphanumeric character into `_`. The three patterns live under `worktree` in the
+`id_safe` turns `-` into `_`. `branch_slug` turns `/` into `-`. The patterns live in the
 project config and can be edited; `{project}` is also available as a placeholder.
+Configs from before ids, with `{branch_slug}` / `{branch_slug_safe}` in the database or
+domain pattern, read as `{id}` / `{id_safe}`.
 
 ### What a workspace looks like on disk
 
@@ -396,6 +408,7 @@ project config and can be edited; `{project}` is also available as a placeholder
 │   ├── apps/dashboard/.env            # source .env, read but never modified
 │   └── ...
 └── elternportal-tim-ep-241/           # git worktree on branch tim/ep-241
+    ├── .ship/workspace.json           # id, ports, names (ignored by git)
     ├── apps/dashboard/.env            # copied and patched
     ├── packages/db/.env               # copied and patched
     └── development/sqlite-data/       # copied from the `copy` list
@@ -404,21 +417,19 @@ project config and can be edited; `{project}` is also available as a placeholder
 ```
 # Postgres, inside the `postgres` container
 dashboard          # source, never modified
-ep_tim_ep_241      # clone
+ep_swift_otter     # clone
 
 # ~/.config/ship/Caddyfile
-tim-ep-241.ep.localhost {
+swift-otter.ep.localhost {
     reverse_proxy host.docker.internal:5175
 }
 
-# ~/.config/ship/workspaces.json
+# elternportal-tim-ep-241/.ship/workspace.json
 {
-  "project": "ep",
-  "branch": "tim/ep-241",
-  "path": "/Users/tim/IdeaProjects/elternportal-tim-ep-241",
+  "id": "swift-otter",
   "port": 5175,
-  "dbName": "ep_tim_ep_241",
-  "proxyDomain": "tim-ep-241.ep.localhost",
+  "dbName": "ep_swift_otter",
+  "proxyDomain": "swift-otter.ep.localhost",
   "created": "2026-09-16"
 }
 ```
@@ -427,8 +438,8 @@ tim-ep-241.ep.localhost {
 
 | Handling | Before | After |
 |---|---|---|
-| `database_url` | `postgres://u:p@localhost:5432/dashboard` | `postgres://u:p@localhost:5432/ep_tim_ep_241` |
-| `proxy_url` | `https://ep.localhost/some/path` | `https://tim-ep-241.ep.localhost/some/path` |
+| `database_url` | `postgres://u:p@localhost:5432/dashboard` | `postgres://u:p@localhost:5432/ep_swift_otter` |
+| `proxy_url` | `https://ep.localhost/some/path` | `https://swift-otter.ep.localhost/some/path` |
 | `dev_url` (path `/api/auth`) | `http://localhost:3000/api/auth` | `http://localhost:5175/api/auth` |
 | `dev_url` (port `api`) | `http://localhost:3000` | `http://localhost:5176` |
 | `port` (port `api`) | `3000` | `5176` |
@@ -448,7 +459,7 @@ All state lives in `~/.config/ship/`:
 | File | Contents |
 |---|---|
 | `config.json` | Projects, editor, `autoOpenEditor`, `deleteAgentSessions` |
-| `workspaces.json` | Active workspace registry |
+| `workspaces.json.migrated` | The registry from before workspace files, moved aside once its live entries were written into their worktrees |
 | `update-cache.json` | Last release check |
 | `Caddyfile` | Proxy routes, one block per domain |
 | `caddy-data/` | Caddy TLS certificates and the CA (`caddy/pki/authorities/local/root.crt`) |
@@ -473,7 +484,7 @@ All state lives in `~/.config/ship/`:
         "source": "dashboard",
         "host": "localhost",
         "port": 5432,
-        "namePattern": "ep_{branch_slug_safe}"
+        "namePattern": "ep_{id_safe}"
       },
       "commands": {
         "install": ["pnpm install", "pnpm db generate"],
@@ -497,7 +508,7 @@ All state lives in `~/.config/ship/`:
       "copy": ["development/sqlite-data", "certs/localhost.pem"],
       "worktree": {
         "dirPattern": "../elternportal-{branch_slug}/",
-        "proxyDomainPattern": "{branch_slug}.ep.localhost"
+        "proxyDomainPattern": "{id}.ep.localhost"
       }
     }
   }
@@ -505,7 +516,7 @@ All state lives in `~/.config/ship/`:
 ```
 
 `ports` names extra ports beside the routed `port`, each with the main checkout's
-value. Every workspace gets its own (`ports` in its `workspaces.json` entry), from the
+value. Every workspace gets its own (`ports` in its `.ship/workspace.json`), from the
 same pool as the routes, so no two collide. None is routed through the proxy.
 
 `database.runtime` can also be `{ "_tag": "local" }` to run the Postgres CLI tools on

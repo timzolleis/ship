@@ -76,8 +76,8 @@ pub enum Error {
     #[error("Unsupported platform: {platform}/{arch}. Pre-built binaries are only published for darwin-arm64 and darwin-x64.")]
     UnsupportedPlatform { platform: String, arch: String },
 
-    #[error("No workspace found for branch '{branch}'. Run 'ship ls' to see active workspaces.")]
-    WorkspaceNotFound { branch: String },
+    #[error("No workspace found for '{query}'. Run 'ship ls' to see active workspaces.")]
+    WorkspaceNotFound { query: String },
 
     #[error("No active workspaces. Create one with 'ship create <project> <branch>'.")]
     NoActiveWorkspaces,
@@ -96,11 +96,13 @@ pub enum Error {
     #[error("'{path}' is not a checkout of a registered project. Run 'ship init' in the project's main checkout first.")]
     NotInProjectCheckout { path: String },
 
-    #[error("'{path}' is the project's main checkout. Run 'ship adopt' in one of its worktrees.")]
-    AdoptMainCheckout { path: String },
+    #[error(
+        "'{path}' is the project's main checkout. Run 'ship provision' in one of its worktrees."
+    )]
+    ProvisionMainCheckout { path: String },
 
-    #[error("HEAD is detached in '{path}'. Check out a branch, then run 'ship adopt' again.")]
-    DetachedHead { path: String },
+    #[error("No free workspace id: every draw clashed with a workspace or an orphan. Run 'ship gc --orphans', then try again.")]
+    NoFreeWorkspaceId,
 
     #[error("Unknown target '{target}'. Use: editor, url, db")]
     UnknownTarget { target: String },
@@ -110,9 +112,6 @@ pub enum Error {
 
     #[error("Project '{alias}' has no database. Add one under \"database\" in config.json (ship config show {alias}).")]
     NoDatabase { alias: String },
-
-    #[error("Workspace '{branch}' is bare: it has no port or route. Run: ship create {project} {branch}")]
-    BareWorkspace { project: String, branch: String },
 
     #[error("{0}")]
     Prompt(String),

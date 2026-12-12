@@ -1,7 +1,7 @@
 use crate::errors::Result;
 use crate::fmt::{blue, bold, dim};
 use crate::schema::Workspace;
-use crate::services::{config, github};
+use crate::services::{github, workspace_file};
 use crate::ui::{Cell, Live, Row};
 use crate::util::plural;
 use std::process::ExitCode;
@@ -36,17 +36,18 @@ pub fn run(project: Option<String>, no_pr: bool, json: bool) -> ExitCode {
 pub const COLUMNS: [&str; 3] = ["PROJECT", "BRANCH", "PORT"];
 
 pub fn cells(ws: &Workspace) -> [String; 3] {
-    [dim(&ws.project), bold(&ws.branch), port_cell(ws)]
+    [dim(&ws.project), bold(ws.label()), port_cell(ws)]
 }
 
 /// The routed port, then each named one: `5181  api 5182`.
 fn port_cell(ws: &Workspace) -> String {
-    if ws.bare {
+    if ws.file.bare {
         return dim("bare");
     }
-    std::iter::once(blue(ws.port))
+    std::iter::once(blue(ws.file.port))
         .chain(
-            ws.ports
+            ws.file
+                .ports
                 .iter()
                 .map(|(name, port)| format!("{} {}", dim(name), blue(port))),
         )
@@ -64,7 +65,7 @@ fn row(ws: &Workspace) -> Row<()> {
 }
 
 fn listed(project_opt: Option<String>) -> Result<Vec<Workspace>> {
-    let workspaces = config::load_workspaces()?;
+    let workspaces = workspace_file::scan_all()?;
     let mut listed: Vec<Workspace> = match &project_opt {
         Some(p) => workspaces.into_iter().filter(|w| &w.project == p).collect(),
         None => workspaces,
@@ -73,7 +74,7 @@ fn listed(project_opt: Option<String>) -> Result<Vec<Workspace>> {
     Ok(listed)
 }
 
-/// Each workspace as stored, plus `pr` (`null` when the branch has none)
+/// Each workspace — its file, project, branch and path — plus `pr` (`null` when the branch has none)
 /// unless `--no-pr`. The PR lookup blocks: JSON has no late cells.
 fn print_json(project_opt: Option<String>, no_pr: bool) -> Result<()> {
     let listed = listed(project_opt)?;
@@ -111,7 +112,7 @@ fn run_inner(project_opt: Option<String>, no_pr: bool) -> Result<()> {
         println!("  {}", dim("No active workspaces."));
         println!(
             "  {}",
-            dim("Create one with: ship create <project> <branch>")
+            dim("Create one with: ship create <project> <branch>, or run ship provision in a worktree")
         );
         println!();
         return Ok(());

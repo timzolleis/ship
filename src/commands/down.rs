@@ -7,39 +7,30 @@ use crate::errors::{Error, Result};
 use crate::fmt::{bold, dim, green, red, yellow};
 use crate::prompt::{self, Unattended};
 use crate::schema::Workspace;
-use crate::services::config;
-use crate::services::github;
 use crate::services::workspace::{TeardownJob, TeardownOptions};
+use crate::services::{config, github, workspace_file};
 use crate::ui::{Picker, Row, Table, Update};
 use crate::util::{cwd_string, plural};
 use std::process::ExitCode;
 
 // ---------------------------------------------------------------------------
-// ship down [project] [branch] [--force] [--db-only] [--remote]
+// ship down [project] [branch-or-id] [--force] [--remote]
 // ---------------------------------------------------------------------------
 
 fn down_options(
-    db_only: bool,
     force: bool,
     pull_request: PullRequestBranchState,
     remote_branch: RemoteBranchAction,
 ) -> TeardownOptions {
     TeardownOptions {
-        remove_worktree: !db_only,
         force,
         remote_branch,
         pull_request,
     }
 }
 
-pub fn run(
-    project: Option<String>,
-    branch: Option<String>,
-    force: bool,
-    db_only: bool,
-    remote: bool,
-) -> ExitCode {
-    super::finish_with(run_inner(project, branch, force, db_only, remote))
+pub fn run(project: Option<String>, branch: Option<String>, force: bool, remote: bool) -> ExitCode {
+    super::finish_with(run_inner(project, branch, force, remote))
 }
 
 /// Column of the PR status, filled in by the background `gh` lookup.
@@ -47,7 +38,7 @@ const PR_COLUMN: usize = 2;
 
 /// `<project>  <branch>  PR #42 merged 2d ago`
 fn row(ws: &Workspace, pr_label: Option<&str>) -> Row<Workspace> {
-    let cells = [dim(&ws.project), bold(&ws.branch)];
+    let cells = [dim(&ws.project), bold(ws.label())];
     match pr_label {
         Some(label) => Row::new(ws.clone(), cells.into_iter().chain([label.to_string()])),
         None => Row::new(ws.clone(), cells).pending(),
@@ -93,40 +84,44 @@ fn run_inner(
     project_opt: Option<String>,
     branch_opt: Option<String>,
     force: bool,
-    db_only: bool,
     remote: bool,
 ) -> Result<ExitCode> {
     // Resolve targets. Explicit args and the cwd workspace stay single-target;
     // only the "nothing to go on" path opens the picker.
-    let mut targets: Vec<Target> =
-        if let (Some(project), Some(branch)) = (&project_opt, &branch_opt) {
-            match config::find_workspace(project, branch)? {
-                Some(w) => vec![Target::pending(w)],
-                None => {
-                    return Err(Error::WorkspaceNotFound {
-                        branch: format!("{project}/{branch}"),
-                    })
-                }
+    let workspaces = workspace_file::scan_all()?;
+    let mut targets: Vec<Target> = if let (Some(project), Some(query)) = (&project_opt, &branch_opt)
+    {
+        let in_project: Vec<_> = workspaces
+            .iter()
+            .filter(|w| &w.project == project)
+            .cloned()
+            .collect();
+        match locate_workspace(&in_project, "", Some(query)) {
+            Some(w) => vec![Target::pending(w.clone())],
+            None => {
+                return Err(Error::WorkspaceNotFound {
+                    query: format!("{project}/{query}"),
+                })
             }
-        } else {
-            let workspaces = config::load_workspaces()?;
-            let cwd = cwd_string();
+        }
+    } else {
+        let cwd = cwd_string();
 
-            if let Some(w) = locate_workspace(&workspaces, &cwd, None) {
-                vec![Target::pending(w.clone())]
-            } else if !workspaces.is_empty() {
-                let candidates: Vec<&Workspace> = match &project_opt {
-                    Some(p) => workspaces.iter().filter(|w| &w.project == p).collect(),
-                    None => workspaces.iter().collect(),
-                };
-                if candidates.is_empty() {
-                    return Err(Error::NoActiveWorkspaces);
-                }
-                pick_workspaces(&candidates)?
-            } else {
+        if let Some(w) = locate_workspace(&workspaces, &cwd, None) {
+            vec![Target::pending(w.clone())]
+        } else if !workspaces.is_empty() {
+            let candidates: Vec<&Workspace> = match &project_opt {
+                Some(p) => workspaces.iter().filter(|w| &w.project == p).collect(),
+                None => workspaces.iter().collect(),
+            };
+            if candidates.is_empty() {
                 return Err(Error::NoActiveWorkspaces);
             }
-        };
+            pick_workspaces(&candidates)?
+        } else {
+            return Err(Error::NoActiveWorkspaces);
+        }
+    };
 
     if targets.is_empty() {
         println!("  Cancelled.");
@@ -142,7 +137,7 @@ fn run_inner(
     // Confirmation shows PR status, and the safe default needs authoritative
     // PR state even with --force. Picker cell updates are display-only, so
     // selected picker rows are looked up again here.
-    if !force || (!db_only && !remote) {
+    if !force || !remote {
         let selected: Vec<Workspace> = targets.iter().map(|t| t.ws.clone()).collect();
         for (target, looked_up) in targets.iter_mut().zip(github::look_up_all(&selected)) {
             target.pr = looked_up.pr;
@@ -162,7 +157,7 @@ fn run_inner(
         println!();
 
         let question = match targets.len() {
-            1 => format!("Tear down workspace {}?", bold(&targets[0].ws.branch)),
+            1 => format!("Tear down workspace {}?", bold(targets[0].ws.label())),
             n => format!("Tear down {n} workspaces?"),
         };
         if !prompt::confirm(&question, false, Unattended::Require("--force"))? {
@@ -182,15 +177,10 @@ fn run_inner(
                 pc,
                 opts: {
                     let state = github::pull_request_branch_state(pr.as_ref());
-                    down_options(
-                        db_only,
-                        force,
-                        state,
-                        remote_branch::decide(state, remote_policy),
-                    )
+                    down_options(force, state, remote_branch::decide(state, remote_policy))
                 },
             }),
-            Err(e) => failures.push((format!("{}/{}", ws.project, ws.branch), e.to_string())),
+            Err(e) => failures.push((format!("{}/{}", ws.project, ws.label()), e.to_string())),
         }
     }
 
@@ -200,7 +190,7 @@ fn run_inner(
         // The tree already showed which step broke; say what it cost.
         Ok(kept) => failures.extend(
             kept.into_iter()
-                .map(|name| (name, "kept in the registry".to_string())),
+                .map(|name| (name, "kept: run ship down again to retry".to_string())),
         ),
         Err(e) => {
             broke = true;

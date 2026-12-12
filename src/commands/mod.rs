@@ -1,14 +1,13 @@
-pub mod adopt;
 pub mod config;
 pub mod create;
 pub mod db;
 pub mod down;
 pub mod gc;
-pub mod index;
 pub mod init;
 pub mod list;
 pub mod open;
 pub mod projects;
+pub mod provision;
 pub mod proxy;
 pub mod reset;
 pub mod sync;

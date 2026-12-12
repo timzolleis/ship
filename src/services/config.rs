@@ -1,5 +1,5 @@
 use crate::errors::{Error, Result};
-use crate::schema::{ProjectConfig, ShipConfig, Workspace};
+use crate::schema::{ProjectConfig, ShipConfig};
 use serde::Serialize;
 use std::fs;
 use std::io::Write;
@@ -26,11 +26,7 @@ pub fn read_config_raw() -> Result<Option<String>> {
     read_raw(&config_path())
 }
 
-fn workspaces_path() -> PathBuf {
-    config_dir().join("workspaces.json")
-}
-
-fn read_raw(path: &Path) -> Result<Option<String>> {
+pub fn read_raw(path: &Path) -> Result<Option<String>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -72,7 +68,7 @@ pub fn write_atomic(path: &Path, content: &str) -> Result<()> {
         .map_err(fail)
 }
 
-fn write_json<T: Serialize>(path: &Path, data: &T) -> Result<()> {
+pub fn write_json<T: Serialize>(path: &Path, data: &T) -> Result<()> {
     let json = serde_json::to_string_pretty(data).map_err(|e| Error::EncodeConfig {
         detail: e.to_string(),
     })?;
@@ -80,16 +76,17 @@ fn write_json<T: Serialize>(path: &Path, data: &T) -> Result<()> {
 }
 
 /// Exclusive lock on `<dir>/.lock`, released when dropped (or the process
-/// dies). One lock covers `config.json` and `workspaces.json`: a writer holds
-/// it from load to save, so concurrent `ship create`s queue instead of each
-/// saving a registry that lacks the other's entry. Not reentrant: take it
-/// once, in the function that does the load-modify-save.
-struct Lock {
+/// dies, so a crash never strands it). In the config dir it covers
+/// `config.json` and handing out workspace ids and ports: a writer holds it
+/// from load to save, so concurrent `ship provision`s queue instead of picking
+/// the same port. Not reentrant: take it once, in the function that does the
+/// load-modify-save.
+pub struct Lock {
     _held: fs::File,
 }
 
 impl Lock {
-    fn take(dir: &Path) -> Result<Lock> {
+    pub fn take(dir: &Path) -> Result<Lock> {
         let path = dir.join(".lock");
         let fail = |e: std::io::Error| Error::WriteFile {
             path: path.display().to_string(),
@@ -161,124 +158,8 @@ pub fn add_project(alias: &str, project: ProjectConfig) -> Result<()> {
     })
 }
 
-fn load_workspaces_at(path: &Path) -> Result<Vec<Workspace>> {
-    let Some(raw) = read_raw(path)? else {
-        return Ok(vec![]);
-    };
-    serde_json::from_str(&raw).map_err(|e| Error::ParseConfig {
-        file: path.display().to_string(),
-        detail: e.to_string(),
-    })
-}
-
-pub fn load_workspaces() -> Result<Vec<Workspace>> {
-    load_workspaces_at(&workspaces_path())
-}
-
-/// Load, change, save the registry under the lock.
-fn update_registry(dir: &Path, change: impl FnOnce(&mut Vec<Workspace>)) -> Result<()> {
-    let _lock = Lock::take(dir)?;
-    let path = dir.join("workspaces.json");
-    let mut all = load_workspaces_at(&path)?;
-    change(&mut all);
-    write_json(&path, &all)
-}
-
-pub fn add_workspace(ws: Workspace) -> Result<()> {
-    add_workspace_in(&config_dir(), ws)
-}
-
-fn add_workspace_in(dir: &Path, ws: Workspace) -> Result<()> {
-    update_registry(dir, |all| {
-        all.retain(|w| !(w.project == ws.project && w.branch == ws.branch));
-        all.push(ws);
-    })
-}
-
-/// Replaces a registered workspace in place, keeping the registry's order.
-pub fn update_workspace(ws: &Workspace) -> Result<()> {
-    update_registry(&config_dir(), |all| {
-        for w in all.iter_mut() {
-            if w.project == ws.project && w.branch == ws.branch {
-                *w = ws.clone();
-            }
-        }
-    })
-}
-
-/// Replaces the entry registered under `branch_before_rename` with `renamed`,
-/// keeping the registry's order.
-/// Applies `change` to the stored entry under the registry lock, so fields
-/// another writer saved after this process loaded the registry survive.
-pub fn change_workspace_entry(
-    project: &str,
-    branch: &str,
-    change: impl FnOnce(&mut Workspace),
-) -> Result<()> {
-    update_registry(&config_dir(), |all| {
-        if let Some(w) = all
-            .iter_mut()
-            .find(|w| w.project == project && w.branch == branch)
-        {
-            change(w);
-        }
-    })
-}
-
-pub fn remove_workspace(project: &str, branch: &str) -> Result<()> {
-    update_registry(&config_dir(), |all| {
-        all.retain(|w| !(w.project == project && w.branch == branch));
-    })
-}
-
-pub fn find_workspace(project: &str, branch: &str) -> Result<Option<Workspace>> {
-    Ok(load_workspaces()?
-        .into_iter()
-        .find(|w| w.project == project && w.branch == branch))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn ws(branch: String) -> Workspace {
-        Workspace {
-            project: "app".into(),
-            branch,
-            path: "/tmp/x".into(),
-            port: 0,
-            ports: Default::default(),
-            db_name: None,
-            proxy_domain: String::new(),
-            created: String::new(),
-            bare: false,
-        }
-    }
-
-    #[test]
-    fn concurrent_adds_all_survive() {
-        let dir = std::env::temp_dir().join(format!("ship-lock-test-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        const N: usize = 24;
-        std::thread::scope(|s| {
-            for i in 0..N {
-                let dir = &dir;
-                s.spawn(move || add_workspace_in(dir, ws(format!("branch-{i}"))).unwrap());
-            }
-        });
-        let all = load_workspaces_at(&dir.join("workspaces.json")).unwrap();
-        assert_eq!(all.len(), N);
-        let leftovers = fs::read_dir(&dir)
-            .unwrap()
-            .filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .file_name()
-                    .to_string_lossy()
-                    .contains(".tmp-")
-            })
-            .count();
-        assert_eq!(leftovers, 0);
-        let _ = fs::remove_dir_all(&dir);
-    }
+/// `workspaces.json`, the registry from before workspace files. Read once by
+/// `workspace_file::migrate_registry`, then moved aside.
+pub fn legacy_registry_path() -> PathBuf {
+    config_dir().join("workspaces.json")
 }

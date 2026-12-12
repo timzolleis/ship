@@ -1,8 +1,8 @@
 use crate::domain::workspace_locate::locate_workspace;
 use crate::errors::{Error, Result};
 use crate::fmt::{bold, green};
-use crate::services::config;
 use crate::services::workspace::{reset_database, ResetStep};
+use crate::services::{config, workspace_file};
 use crate::util::cwd_string;
 use std::process::ExitCode;
 
@@ -15,7 +15,7 @@ pub fn run() -> ExitCode {
 }
 
 fn run_inner() -> Result<()> {
-    let workspaces = config::load_workspaces()?;
+    let workspaces = workspace_file::scan_all()?;
     let Some(workspace) = locate_workspace(&workspaces, &cwd_string(), None).cloned() else {
         return Err(Error::NotInWorkspace);
     };
@@ -28,11 +28,11 @@ fn run_inner() -> Result<()> {
     }
 
     println!();
-    println!("  Resetting database for {}...", bold(&workspace.branch));
+    println!("  Resetting database for {}...", bold(workspace.label()));
     println!();
 
     let events = reset_database(&workspace, &project_config)?;
-    let db_name = workspace.db_name.as_deref().unwrap_or_default();
+    let db_name = workspace.file.db_name.as_deref().unwrap_or_default();
     for e in &events {
         match e.step {
             ResetStep::Drop => println!("  {} Dropped {}", green("✓"), db_name),

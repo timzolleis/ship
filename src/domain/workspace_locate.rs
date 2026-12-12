@@ -1,8 +1,9 @@
 use crate::schema::Workspace;
 
-/// Locate a workspace by an optional branch query, otherwise by cwd.
+/// Locate a workspace by an optional query, otherwise by cwd.
 ///
-/// - Branch query precedence: exact → ends_with("/{q}") → contains(q).
+/// - Query precedence: exact branch or id → branch ends_with("/{q}") →
+///   branch contains(q).
 /// - cwd matching is path-prefix safe: `/a/bc` does not match a workspace
 ///   rooted at `/a/b`.
 /// - A branch query takes precedence over cwd: when provided, cwd is not
@@ -21,13 +22,14 @@ pub fn locate_workspace<'a>(
 }
 
 fn locate_by_branch<'a>(workspaces: &'a [Workspace], q: &str) -> Option<&'a Workspace> {
+    let branch = |w: &&Workspace| w.branch.clone().unwrap_or_default();
     workspaces
         .iter()
-        .find(|w| w.branch == q)
+        .find(|w| branch(w) == q || w.file.id.as_str() == q)
         .or_else(|| {
             workspaces
                 .iter()
-                .find(|w| w.branch.ends_with(&format!("/{q}")))
+                .find(|w| branch(w).ends_with(&format!("/{q}")))
         })
-        .or_else(|| workspaces.iter().find(|w| w.branch.contains(q)))
+        .or_else(|| workspaces.iter().find(|w| branch(w).contains(q)))
 }

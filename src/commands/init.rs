@@ -324,7 +324,7 @@ fn resolve_database(
             source: found.source,
             host: found.host,
             port: found.port,
-            name_pattern: format!("{alias}_{{branch_slug_safe}}"),
+            name_pattern: format!("{alias}_{{id_safe}}"),
         })
     });
     let Some(mut db) = base else {
@@ -595,7 +595,7 @@ fn run_inner(mut opts: InitArgs) -> Result<()> {
             .map(|e| e.worktree.clone())
             .unwrap_or_else(|| WorktreeConfig {
                 dir_pattern: format!("../{dir_name}-{{branch_slug}}/"),
-                proxy_domain_pattern: format!("{{branch_slug}}.{alias}.localhost"),
+                proxy_domain_pattern: format!("{{id}}.{alias}.localhost"),
             }),
     };
     let left_empty = still_empty(left_empty, &project);

@@ -1,3 +1,4 @@
+use crate::domain::workspace_id::WorkspaceId;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
@@ -117,7 +118,7 @@ pub struct DatabaseConfig {
     pub source: String,
     pub host: String,
     pub port: u16,
-    /// Workspace database name, e.g. `{project}_{branch_slug_safe}`.
+    /// Workspace database name, e.g. `{project}_{id_safe}`.
     pub name_pattern: String,
 }
 
@@ -226,6 +227,9 @@ pub struct ProjectConfig {
 // Decoded through a repr: the workspace database-name pattern used to live in
 // `worktree.dbNamePattern`. It moves into `database.namePattern` here, and the
 // next save writes the new shape. A project without a database drops it.
+//
+// Database and domain patterns used to name resources after the branch; they
+// name them after the workspace id now (`id_placeholders`).
 #[derive(Deserialize)]
 struct DatabaseRepr {
     runtime: ExecutionRuntime,
@@ -267,6 +271,14 @@ struct ProjectConfigRepr {
     worktree: WorktreeRepr,
 }
 
+/// A resource-name pattern from before workspace ids, moved onto the id:
+/// `{branch_slug_safe}` → `{id_safe}`, `{branch_slug}` → `{id}`.
+fn id_placeholders(pattern: String) -> String {
+    pattern
+        .replace("{branch_slug_safe}", "{id_safe}")
+        .replace("{branch_slug}", "{id}")
+}
+
 impl<'de> Deserialize<'de> for ProjectConfig {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
         let r = ProjectConfigRepr::deserialize(d)?;
@@ -276,6 +288,7 @@ impl<'de> Deserialize<'de> for ProjectConfig {
                 name_pattern: db
                     .name_pattern
                     .or(r.worktree.db_name_pattern)
+                    .map(id_placeholders)
                     .ok_or_else(|| serde::de::Error::missing_field("database.namePattern"))?,
                 runtime: db.runtime,
                 user: db.user,
@@ -295,7 +308,7 @@ impl<'de> Deserialize<'de> for ProjectConfig {
             copy: r.copy,
             worktree: WorktreeConfig {
                 dir_pattern: r.worktree.dir_pattern,
-                proxy_domain_pattern: r.worktree.proxy_domain_pattern,
+                proxy_domain_pattern: id_placeholders(r.worktree.proxy_domain_pattern),
             },
         })
     }
@@ -321,15 +334,18 @@ pub struct ShipConfig {
 }
 
 // ---------------------------------------------------------------------------
-// Workspace entry — one per active worktree
+// Workspace — a worktree that `provision` gave its resources
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// `.ship/workspace.json` in a worktree: the workspace's id, and the ports and
+/// names `provision` gave it. It lives and dies with the worktree, so deleting
+/// the worktree — by ship, T3 Code, or by hand — deletes the record too.
+/// Project, path and branch are never stored: git knows them, and a branch
+/// renamed later must not leave a stale copy behind.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Workspace {
-    pub project: String,
-    pub branch: String,
-    pub path: String,
+pub struct WorkspaceFile {
+    pub id: WorkspaceId,
     pub port: u16,
     /// This workspace's value for each of the project's named ports.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
@@ -340,16 +356,45 @@ pub struct Workspace {
     pub proxy_domain: String,
     pub created: String,
     /// Worktree only: no database, port or route (`ship create --bare`).
-    /// `port` is 0 and `proxy_domain` empty until `ship create` upgrades it.
+    /// `port` is 0 and `proxy_domain` empty until `ship provision` upgrades it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub bare: bool,
 }
 
+/// A provisioned workspace: its file, and where git found it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Workspace {
+    pub project: String,
+    /// None on a detached HEAD.
+    pub branch: Option<String>,
+    pub path: String,
+    #[serde(flatten)]
+    pub file: WorkspaceFile,
+}
+
 impl Workspace {
-    /// How every listing orders workspaces: one block per project, branches
-    /// alphabetical inside it. The registry itself stays in creation order.
+    /// How every listing orders workspaces: one block per project, then by
+    /// branch (detached ones last), then id.
     pub fn listing_order(a: &Self, b: &Self) -> std::cmp::Ordering {
-        (&a.project, &a.branch).cmp(&(&b.project, &b.branch))
+        let key = |w: &Self| {
+            (
+                w.project.clone(),
+                w.branch.is_none(),
+                w.branch.clone(),
+                w.file.id.to_string(),
+            )
+        };
+        key(a).cmp(&key(b))
+    }
+
+    /// What a listing calls the workspace: its branch, or its id when HEAD is
+    /// detached.
+    pub fn label(&self) -> String {
+        match &self.branch {
+            Some(branch) => branch.clone(),
+            None => format!("({})", self.file.id),
+        }
     }
 }
 
@@ -415,11 +460,16 @@ mod tests {
         );
         let pc: ProjectConfig = serde_json::from_str(&json).unwrap();
         let db = pc.database.as_ref().unwrap();
-        assert_eq!(db.name_pattern, "app_{branch_slug_safe}");
+        assert_eq!(db.name_pattern, "app_{id_safe}");
         assert_eq!((db.host.as_str(), db.port), ("localhost", 5432));
 
         let written = serde_json::to_value(&pc).unwrap();
-        assert_eq!(written["database"]["namePattern"], "app_{branch_slug_safe}");
+        assert_eq!(written["database"]["namePattern"], "app_{id_safe}");
+        assert_eq!(
+            written["worktree"]["proxyDomainPattern"],
+            "{id}.app.localhost"
+        );
+        assert_eq!(written["worktree"]["dirPattern"], "../app-{branch_slug}/");
         assert!(written["worktree"].get("dbNamePattern").is_none());
     }
 
@@ -447,19 +497,19 @@ mod tests {
     }
 
     #[test]
-    fn workspace_without_a_database_round_trips() {
-        let json = r#"{ "project": "app", "branch": "b", "path": "/p", "port": 5174, "proxyDomain": "b.app.localhost", "created": "2024-01-01" }"#;
-        let ws: Workspace = serde_json::from_str(json).unwrap();
-        assert!(ws.db_name.is_none());
-        assert!(serde_json::to_value(&ws).unwrap().get("dbName").is_none());
+    fn workspace_file_without_a_database_round_trips() {
+        let json = r#"{ "id": "swift-otter", "port": 5174, "proxyDomain": "swift-otter.app.localhost", "created": "2024-01-01" }"#;
+        let file: WorkspaceFile = serde_json::from_str(json).unwrap();
+        assert!(file.db_name.is_none());
+        assert!(serde_json::to_value(&file).unwrap().get("dbName").is_none());
     }
 
     #[test]
     fn named_ports_round_trip_and_stay_out_when_empty() {
-        let json = r#"{ "project": "app", "branch": "b", "path": "/p", "port": 5174, "ports": { "api": 5175 }, "proxyDomain": "b.app.localhost", "created": "2024-01-01" }"#;
-        let ws: Workspace = serde_json::from_str(json).unwrap();
-        assert_eq!(ws.ports["api"], 5175);
-        assert_eq!(serde_json::to_value(&ws).unwrap()["ports"]["api"], 5175);
+        let json = r#"{ "id": "swift-otter", "port": 5174, "ports": { "api": 5175 }, "proxyDomain": "swift-otter.app.localhost", "created": "2024-01-01" }"#;
+        let file: WorkspaceFile = serde_json::from_str(json).unwrap();
+        assert_eq!(file.ports["api"], 5175);
+        assert_eq!(serde_json::to_value(&file).unwrap()["ports"]["api"], 5175);
 
         let pc: ProjectConfig = serde_json::from_str(&format!(
             r#"{{ {PROJECT_REST}, "worktree": {{ "dirPattern": "../a-{{branch_slug}}/", "proxyDomainPattern": "{{branch_slug}}.a.localhost" }} }}"#

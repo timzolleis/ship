@@ -1,5 +1,4 @@
 use crate::errors::Result;
-use crate::services::config;
 use crate::services::workspace::{
     teardown_all_stream, teardown_steps, Status, StepEvent, TeardownJob, TeardownStep,
 };
@@ -50,17 +49,15 @@ impl Tally {
 }
 
 /// Tears every job down at once, one thread each, behind one live tree: a
-/// section per project, a row per workspace. A workspace's registry entry drops
-/// only when all of its steps finished clean — a warned step keeps the entry so
-/// the next `ship down` or `ship gc` retries it, and steps skip what is already
-/// gone, so the retry is safe.
+/// section per project, a row per workspace. Steps skip what is already gone,
+/// so running it again on a workspace that warned is safe.
 ///
-/// Returns the `project/branch` of every workspace still in the registry.
+/// Returns the `project/branch` of every workspace whose teardown warned.
 pub fn run_all(jobs: Vec<TeardownJob>) -> Result<Vec<String>> {
     if jobs.is_empty() {
         return Ok(Vec::new());
     }
-    let steps: Vec<Vec<TeardownStep>> = jobs.iter().map(|j| teardown_steps(&j.opts)).collect();
+    let steps: Vec<Vec<TeardownStep>> = jobs.iter().map(|_| teardown_steps()).collect();
     let single = jobs.len() == 1;
 
     // One row per step for a single workspace, one row per workspace otherwise.
@@ -71,7 +68,7 @@ pub fn run_all(jobs: Vec<TeardownJob>) -> Result<Vec<String>> {
             .iter()
             .map(|s| Row::new((), [step_name(*s).to_string()]))
             .collect();
-        let heading = format!("{} / {}", jobs[0].ws.project, jobs[0].ws.branch);
+        let heading = format!("{} / {}", jobs[0].ws.project, jobs[0].ws.label());
         (
             Tree::new(vec![Section::new(heading, rows, Pace::Sequential)]),
             vec![(0usize, 0usize)],
@@ -88,9 +85,7 @@ pub fn run_all(jobs: Vec<TeardownJob>) -> Result<Vec<String>> {
                 }
             };
             placement.push((section, groups[section].1.len()));
-            groups[section]
-                .1
-                .push(Row::new((), [job.ws.branch.clone()]));
+            groups[section].1.push(Row::new((), [job.ws.label()]));
         }
         let sections = groups
             .into_iter()
@@ -149,19 +144,13 @@ pub fn run_all(jobs: Vec<TeardownJob>) -> Result<Vec<String>> {
         }
     })?;
 
-    // Registry writes stay on this thread, so `workspaces.json` has one writer
-    // no matter how many teardowns ran.
     let tallies = tallies.into_inner().unwrap_or_else(|p| p.into_inner());
-    let mut kept = Vec::new();
-    for (index, (job, tally)) in jobs.iter().zip(tallies).enumerate() {
-        let name = format!("{}/{}", job.ws.project, job.ws.branch);
-        // Fewer events than steps means the worker died mid-teardown; keep the
-        // entry so the state it left behind is still on the books.
-        if tally.problem.is_some() || tally.done < steps[index].len() {
-            kept.push(name);
-            continue;
-        }
-        config::remove_workspace(&job.ws.project, &job.ws.branch)?;
-    }
-    Ok(kept)
+    Ok(jobs
+        .iter()
+        .zip(tallies)
+        .zip(&steps)
+        // Fewer events than steps means the worker died mid-teardown.
+        .filter(|((_, tally), steps)| tally.problem.is_some() || tally.done < steps.len())
+        .map(|((job, _), _)| format!("{}/{}", job.ws.project, job.ws.label()))
+        .collect())
 }

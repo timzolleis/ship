@@ -1,12 +1,11 @@
 use crate::domain::editor_launch::{self, EditorLaunch};
 use crate::domain::ports as domain_ports;
-use crate::domain::workspace_name::derive_names;
 use crate::errors::{Error, Result};
 use crate::fmt::{blue, bold, dim, green, red, yellow};
 use crate::prompt::{self, Unattended};
 use crate::services::env::PatchResult;
 use crate::services::workspace::{
-    provision, ProvisionInput, ProvisionOutcome, ProvisionStep, Status, StepEvent,
+    ensure_worktree, provision, ProvisionInput, ProvisionOutcome, ProvisionStep, Status, StepEvent,
 };
 use crate::services::{config, editor};
 use crate::ui::{self, Row, Table};
@@ -18,6 +17,7 @@ use std::process::ExitCode;
 
 struct RenderContext {
     branch: String,
+    id: String,
     worktree_dir: String,
     /// Workspace database and the source it clones; None without a database.
     database: Option<(String, String)>,
@@ -73,6 +73,7 @@ fn warn_line(label: &str, detail: &str) -> String {
 fn render_event(e: &StepEvent<ProvisionStep>, ctx: &RenderContext) -> Vec<String> {
     match e.step {
         ProvisionStep::Probe => vec![format!("  {} Resuming partial setup...", yellow("↻"))],
+        ProvisionStep::Register => vec![ok_line("Workspace", &bold(&ctx.id))],
         ProvisionStep::SyncBase => {
             if e.status == Status::Warning {
                 return vec![warn_line("Base sync", e.detail.as_deref().unwrap_or(""))];
@@ -244,14 +245,25 @@ fn run_inner(
         None => prompt::input("Branch name:", None, "<branch>")?,
     };
 
-    // 3. Provision.
-    let outcome = provision_and_print_workspace(&ProvisionInput {
-        project_alias: &project,
-        project_config: &project_config,
-        branch: &branch,
-        base_branch: base.as_deref(),
-        bare,
-    })?;
+    // 3. Worktree, then provision it.
+    println!();
+    let mut lead = Vec::new();
+    let worktree = ensure_worktree(
+        &project,
+        &project_config,
+        &branch,
+        base.as_deref(),
+        &mut lead,
+    )?;
+    let outcome = provision_and_print(
+        &ProvisionInput {
+            project_alias: &project,
+            project_config: &project_config,
+            worktree: &worktree,
+            bare,
+        },
+        lead,
+    )?;
 
     if outcome.already_complete {
         // A resumed workspace always asks; the stored preference is for new ones.
@@ -298,30 +310,34 @@ pub fn print_ready() {
 /// Provision and print each step, then either the existing workspace's
 /// summary or the env changes. Both end with a blank line.
 pub fn provision_and_print_workspace(input: &ProvisionInput) -> Result<ProvisionOutcome> {
-    let project_config = input.project_config;
-    let names = derive_names(
-        &project_config.worktree,
-        project_config.database.as_ref(),
-        input.project_alias,
-        input.branch,
-    );
     println!();
+    provision_and_print(input, Vec::new())
+}
 
+/// `lead`: steps that ran before provisioning (`ship create`'s worktree), drawn
+/// first.
+fn provision_and_print(
+    input: &ProvisionInput,
+    lead: Vec<StepEvent<ProvisionStep>>,
+) -> Result<ProvisionOutcome> {
+    let project_config = input.project_config;
     let outcome = provision(input)?;
+    let w = &outcome.workspace;
 
     let ctx = RenderContext {
-        branch: input.branch.to_string(),
-        // Provision may adopt a checkout made outside ship; its path wins.
-        worktree_dir: outcome.workspace.path.clone(),
-        database: names
+        branch: w.label(),
+        id: w.file.id.to_string(),
+        worktree_dir: w.path.clone(),
+        database: w
+            .file
             .db_name
             .clone()
             .zip(project_config.database.as_ref().map(|d| d.source.clone())),
-        proxy_domain: names.proxy_domain.clone(),
-        port: outcome.workspace.port,
-        ports: outcome.workspace.ports.clone(),
+        proxy_domain: w.file.proxy_domain.clone(),
+        port: w.file.port,
+        ports: w.file.ports.clone(),
     };
-    for event in &outcome.events {
+    for event in lead.iter().chain(&outcome.events) {
         for line in render_event(event, &ctx) {
             println!("{line}");
         }
@@ -329,23 +345,24 @@ pub fn provision_and_print_workspace(input: &ProvisionInput) -> Result<Provision
 
     // Already fully provisioned → short-circuit message.
     if outcome.already_complete {
-        let w = &outcome.workspace;
-        println!("  Already exists: {} in {}", bold(&w.branch), dim(&w.path));
-        if w.bare {
+        println!(
+            "  Already provisioned: {} {} in {}",
+            bold(w.label()),
+            dim(format!("({})", w.file.id)),
+            dim(&w.path)
+        );
+        if w.file.bare {
             println!(
                 "  {}",
-                dim(format!(
-                    "Bare: no database or route. Add them with: ship create {} {}",
-                    w.project, w.branch
-                ))
+                dim("Bare: no database or route. Add them with: ship provision")
             );
         } else {
             println!(
                 "  Proxy: {} → :{}",
-                blue(format!("https://{}", w.proxy_domain)),
-                w.port
+                blue(format!("https://{}", w.file.proxy_domain)),
+                w.file.port
             );
-            for (name, port) in &w.ports {
+            for (name, port) in &w.file.ports {
                 println!("  {}: :{port}", domain_ports::env_name(name));
             }
         }

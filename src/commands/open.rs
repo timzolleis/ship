@@ -5,7 +5,7 @@ use crate::fmt::bold;
 use crate::prompt;
 use crate::schema::Workspace;
 use crate::services::database::{self, DbTarget};
-use crate::services::{config, editor, shell};
+use crate::services::{config, editor, shell, workspace_file};
 use crate::ui::Row;
 use crate::util::cwd_string;
 use std::process::ExitCode;
@@ -40,7 +40,7 @@ fn resolve_workspace(
     }
     if let Some(branch) = branch_arg {
         return Err(Error::WorkspaceNotFound {
-            branch: branch.to_string(),
+            query: branch.to_string(),
         });
     }
     if workspaces.is_empty() {
@@ -68,23 +68,23 @@ pub fn run(first: Option<String>, second: Option<String>) -> ExitCode {
 }
 
 fn run_inner(first: Option<String>, second: Option<String>) -> Result<()> {
-    let workspaces = config::load_workspaces()?;
+    let workspaces = workspace_file::scan_all()?;
     let (branch_arg, target) = split_args(first.as_deref(), second.as_deref());
     let workspace = resolve_workspace(branch_arg.as_deref(), &workspaces, &cwd_string())?;
     let project_config = config::get_project(&workspace.project)?;
 
     match target.as_str() {
         "editor" => {
-            println!("  Opening {}...", bold(&workspace.branch));
+            println!("  Opening {}...", bold(workspace.label()));
             editor::open(&workspace.path);
         }
         "url" => {
-            let url = format!("https://{}", workspace.proxy_domain);
+            let url = format!("https://{}", workspace.file.proxy_domain);
             println!("  Opening {}...", bold(&url));
             shell::exec("open", &[&url])?;
         }
         "db" => {
-            let (Some(db), Some(name)) = (&project_config.database, &workspace.db_name) else {
+            let (Some(db), Some(name)) = (&project_config.database, &workspace.file.db_name) else {
                 return Err(Error::NoDatabase {
                     alias: workspace.project.clone(),
                 });

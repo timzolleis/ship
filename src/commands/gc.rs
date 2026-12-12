@@ -1,5 +1,5 @@
 use crate::commands::teardown as teardown_ui;
-use crate::domain::db_orphans::{self, OrphanQuery};
+use crate::domain::orphans::{self, OrphanQuery};
 use crate::domain::remote_branch::{self, RemoteBranchPolicy};
 use crate::domain::workspace_name::{resolve_pattern, worktree_in_root};
 use crate::errors::{Error, Result};
@@ -10,7 +10,7 @@ use crate::services::agent::{self, SessionDir, WorktreePrefix};
 use crate::services::database::{self, DbTarget};
 use crate::services::github::{self, Pr};
 use crate::services::workspace::{TeardownJob, TeardownOptions};
-use crate::services::{config, sync};
+use crate::services::{config, proxy, sync, workspace_file};
 use crate::ui::{Picker, Row, Table, Update};
 use crate::util::{plural, resolve_path};
 use indexmap::IndexMap;
@@ -18,7 +18,7 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 
 // ---------------------------------------------------------------------------
-// ship gc [--force] [--dry-run] [--sync] [--remote] | --databases | --sessions
+// ship gc [--force] [--dry-run] [--sync] [--remote] | --orphans | --sessions
 // ---------------------------------------------------------------------------
 
 fn gc_teardown(pr: Option<&Pr>, remote: bool) -> TeardownOptions {
@@ -29,7 +29,6 @@ fn gc_teardown(pr: Option<&Pr>, remote: bool) -> TeardownOptions {
     };
     let state = github::pull_request_branch_state(pr);
     TeardownOptions {
-        remove_worktree: true,
         force: true,
         remote_branch: remote_branch::decide(state, policy),
         pull_request: state,
@@ -56,7 +55,7 @@ impl Checked {
 fn row(c: &Checked) -> Row<Checked> {
     Row::new(
         c.clone(),
-        [dim(&c.ws.project), bold(&c.ws.branch), c.pr_label()],
+        [dim(&c.ws.project), bold(c.ws.label()), c.pr_label()],
     )
     .checked(c.merged())
 }
@@ -66,12 +65,12 @@ pub fn run(
     dry_run: bool,
     should_sync: bool,
     sessions_only: bool,
-    databases: bool,
+    orphans: bool,
     remote: bool,
 ) -> ExitCode {
     super::finish_with(if sessions_only {
         sweep_sessions(force, dry_run).inspect(|_| println!())
-    } else if databases {
+    } else if orphans {
         sweep_orphans(force, dry_run).inspect(|_| println!())
     } else {
         run_inner(force, dry_run, should_sync, remote)
@@ -210,17 +209,40 @@ fn sweep_sessions(force: bool, dry_run: bool) -> Result<ExitCode> {
 }
 
 // ---------------------------------------------------------------------------
-// Orphaned databases — match a project's name pattern, claimed by no workspace
+// Orphans — a database or route that matches a project's name pattern and no
+// workspace claims: what a worktree deleted outside ship left behind
 // ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum Resource {
+    Database(String),
+    Route { domain: String, port: u16 },
+}
 
 #[derive(Clone)]
 struct Orphan {
     project: String,
-    db: String,
+    resource: Resource,
 }
 
-/// Column the streamed size lands in, after project and database name.
-const SIZE_COLUMN: usize = 2;
+impl Orphan {
+    fn name(&self) -> &str {
+        match &self.resource {
+            Resource::Database(db) => db,
+            Resource::Route { domain, .. } => domain,
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self.resource {
+            Resource::Database(_) => "database",
+            Resource::Route { .. } => "route",
+        }
+    }
+}
+
+/// Column the streamed size lands in, after project, kind and name.
+const SIZE_COLUMN: usize = 3;
 
 /// Orphans plus the projects that could not be scanned. Warnings are returned
 /// rather than printed so one place decides the section's spacing.
@@ -229,18 +251,35 @@ struct Scan {
     skipped: Vec<String>,
 }
 
-/// Every project's database server, scanned once. A server that is down is
-/// skipped — a stopped container is not evidence of an orphan. Projects
-/// without a database have nothing to scan.
+/// Every project's routes and database server, scanned once. A server that is
+/// down is skipped — a stopped container is not evidence of an orphan.
 fn collect_orphans(projects: &IndexMap<String, ProjectConfig>) -> Result<Scan> {
-    let claimed: Vec<String> = config::load_workspaces()?
-        .into_iter()
-        .filter_map(|w| w.db_name)
+    let live = workspace_file::scan(projects)?;
+    let claimed_dbs: Vec<String> = live.iter().filter_map(|w| w.file.db_name.clone()).collect();
+    let claimed_domains: Vec<String> = live
+        .iter()
+        .map(|w| w.file.proxy_domain.clone())
+        .chain(projects.values().filter_map(|p| p.domain.clone()))
         .collect();
+    let routes = proxy::get_routes()?;
 
     let mut found = Vec::new();
     let mut skipped = Vec::new();
     for (alias, pc) in projects {
+        let vars = [("project", alias.as_str())];
+        let domain_pattern = resolve_pattern(&pc.worktree.proxy_domain_pattern, &vars);
+        found.extend(
+            orphans::find_routes(&domain_pattern, &claimed_domains, &routes)
+                .into_iter()
+                .map(|r| Orphan {
+                    project: alias.clone(),
+                    resource: Resource::Route {
+                        domain: r.domain.clone(),
+                        port: r.port,
+                    },
+                }),
+        );
+
         let Some(db) = &pc.database else {
             continue;
         };
@@ -249,7 +288,7 @@ fn collect_orphans(projects: &IndexMap<String, ProjectConfig>) -> Result<Scan> {
             skipped.push(format!(
                 "{} {}",
                 bold(alias),
-                dim("database unreachable — skipped")
+                dim("database unreachable — databases skipped")
             ));
             continue;
         }
@@ -260,18 +299,18 @@ fn collect_orphans(projects: &IndexMap<String, ProjectConfig>) -> Result<Scan> {
                 continue;
             }
         };
-        let pattern = resolve_pattern(&db.name_pattern, &[("project", alias)]);
+        let pattern = resolve_pattern(&db.name_pattern, &vars);
         let query = OrphanQuery {
             db_name_pattern: &pattern,
             source: &db.source,
-            claimed: &claimed,
+            claimed: &claimed_dbs,
         };
         found.extend(
-            db_orphans::find(query, &listed)
+            orphans::find_databases(query, &listed)
                 .into_iter()
                 .map(|db| Orphan {
                     project: alias.clone(),
-                    db,
+                    resource: Resource::Database(db),
                 }),
         );
     }
@@ -281,8 +320,9 @@ fn collect_orphans(projects: &IndexMap<String, ProjectConfig>) -> Result<Scan> {
     })
 }
 
-/// One size lookup per orphan, merged into a single stream keyed by row index.
-/// Each project has its own runtime, so the lookups cannot share one call.
+/// One size lookup per orphaned database, merged into a single stream keyed
+/// by row index. Each project has its own runtime, so the lookups cannot
+/// share one call.
 fn size_stream(
     orphans: &[Orphan],
     projects: &IndexMap<String, ProjectConfig>,
@@ -292,47 +332,57 @@ fn size_stream(
         let Some(db) = &pc.database else {
             continue;
         };
-        let rows: Vec<usize> = orphans
+        let rows: Vec<(usize, String)> = orphans
             .iter()
             .enumerate()
             .filter(|(_, o)| &o.project == alias)
-            .map(|(i, _)| i)
+            .filter_map(|(i, o)| match &o.resource {
+                Resource::Database(db) => Some((i, db.clone())),
+                Resource::Route { .. } => None,
+            })
             .collect();
         if rows.is_empty() {
             continue;
         }
-        let dbs = rows.iter().map(|i| orphans[*i].db.clone()).collect();
+        let dbs = rows.iter().map(|(_, db)| db.clone()).collect();
         let inner = database::size_stream(DbTarget::from(db), dbs);
         let tx = tx.clone();
         std::thread::spawn(move || {
             for (local, size) in inner {
-                let _ = tx.send((rows[local], size));
+                let _ = tx.send((rows[local].0, size));
             }
         });
     }
     rx
 }
 
-fn orphan_row(o: &Orphan, size: Option<&str>) -> Row<Orphan> {
-    let cells = [dim(&o.project), bold(&o.db)];
-    match size {
-        Some(size) => Row::new(o.clone(), cells.into_iter().chain([size.to_string()])),
-        None => Row::new(o.clone(), cells).pending(),
+/// A route's port is known at once; a database's size streams in.
+fn orphan_row(o: &Orphan) -> Row<Orphan> {
+    let cells = [dim(&o.project), dim(o.kind()), bold(o.name())];
+    match &o.resource {
+        Resource::Route { port, .. } => Row::new(
+            o.clone(),
+            cells.into_iter().chain([dim(format!(":{port}"))]),
+        ),
+        Resource::Database(_) => Row::new(o.clone(), cells).pending(),
     }
 }
 
-/// Checkbox picker over the orphans, then one confirm for the whole set —
-/// same shape as `ship down`. Nothing is checked by default.
+/// Checkbox picker over the orphans, every one checked — nothing claims them —
+/// then one confirm for the whole set.
 fn pick_orphans(
     orphans: &[Orphan],
     projects: &IndexMap<String, ProjectConfig>,
 ) -> Result<Vec<Orphan>> {
     let sizes = size_stream(orphans, projects);
-    let rows = orphans.iter().map(|o| orphan_row(o, None)).collect();
+    let rows = orphans
+        .iter()
+        .map(|o| orphan_row(o).checked(true))
+        .collect();
 
-    let picked = Picker::new("Select databases to drop", rows)
+    let picked = Picker::new("Select orphans to remove", rows)
         .multi()
-        .header(&["PROJECT", "DATABASE", "SIZE"])
+        .header(&["PROJECT", "KIND", "NAME", "SIZE"])
         .stream(sizes, |(i, size): (usize, String)| {
             Update::new(i, SIZE_COLUMN, dim(size))
         })
@@ -341,8 +391,23 @@ fn pick_orphans(
     Ok(picked.into_iter().map(|r| r.value).collect())
 }
 
-/// Databases left behind by a teardown that never finished, or by a workspace
-/// removed outside ship. Its own mode because it pings every project's server,
+fn remove_orphan(o: &Orphan) -> Result<()> {
+    match &o.resource {
+        Resource::Route { domain, .. } => proxy::remove_route(domain).map(|_| ()),
+        Resource::Database(name) => {
+            config::get_project(&o.project).and_then(|pc| match &pc.database {
+                Some(db) => database::drop_db(DbTarget::from(db), name),
+                None => Err(Error::NoDatabase {
+                    alias: o.project.clone(),
+                }),
+            })
+        }
+    }
+}
+
+/// Databases and routes left behind by a worktree removed outside ship (T3
+/// Code deletes settled threads' worktrees itself), or by a teardown that
+/// never finished. Its own mode because it pings every project's server,
 /// which is too slow to pay for on every `ship gc`.
 fn sweep_orphans(force: bool, dry_run: bool) -> Result<ExitCode> {
     let projects = config::load_config()?.projects;
@@ -356,7 +421,7 @@ fn sweep_orphans(force: bool, dry_run: bool) -> Result<ExitCode> {
         if !skipped.is_empty() {
             println!();
         }
-        println!("  {}", dim("No orphaned databases."));
+        println!("  {}", dim("No orphans."));
         return Ok(ExitCode::SUCCESS);
     }
     if !skipped.is_empty() {
@@ -365,7 +430,7 @@ fn sweep_orphans(force: bool, dry_run: bool) -> Result<ExitCode> {
 
     let count = orphans.len();
     println!(
-        "  {} orphaned database{} — no workspace claims {}.",
+        "  {} orphan{} — no workspace claims {}.",
         count,
         plural(count),
         if count == 1 { "it" } else { "them" }
@@ -373,10 +438,10 @@ fn sweep_orphans(force: bool, dry_run: bool) -> Result<ExitCode> {
     println!();
 
     if dry_run {
-        let rows: Vec<Row<Orphan>> = orphans.iter().map(|o| orphan_row(o, None)).collect();
+        let rows: Vec<Row<Orphan>> = orphans.iter().map(orphan_row).collect();
         let table = Table::measure(&rows);
         for r in &rows {
-            println!("  {} {}", table.line(r, ""), yellow("→ would drop"));
+            println!("  {} {}", table.line(r, ""), yellow("→ would remove"));
         }
         return Ok(ExitCode::SUCCESS);
     }
@@ -394,7 +459,7 @@ fn sweep_orphans(force: bool, dry_run: bool) -> Result<ExitCode> {
     let n = picked.len();
     if !force
         && !prompt::confirm(
-            &format!("Drop {} database{}?", n, plural(n)),
+            &format!("Remove {} orphan{}?", n, plural(n)),
             false,
             Unattended::Require(UNATTENDED_HINT),
         )?
@@ -404,40 +469,34 @@ fn sweep_orphans(force: bool, dry_run: bool) -> Result<ExitCode> {
     }
 
     // One failure must not strand the rest.
-    let mut dropped = 0;
+    let mut removed = 0;
     for o in &picked {
-        let result = config::get_project(&o.project).and_then(|pc| match &pc.database {
-            Some(db) => database::drop_db(DbTarget::from(db), &o.db),
-            None => Err(Error::NoDatabase {
-                alias: o.project.clone(),
-            }),
-        });
-        match result {
+        match remove_orphan(o) {
             Ok(()) => {
-                dropped += 1;
-                println!("  {} Dropped {}", green("✓"), o.db);
+                removed += 1;
+                println!("  {} Removed {} {}", green("✓"), o.name(), dim(o.kind()));
             }
-            Err(e) => println!("  {} {} {}", yellow("⚠"), o.db, dim(e.to_string())),
+            Err(e) => println!("  {} {} {}", yellow("⚠"), o.name(), dim(e.to_string())),
         }
     }
 
     println!();
     println!(
-        "  {} Dropped {} of {} database{}.",
-        if dropped == n {
+        "  {} Removed {} of {} orphan{}.",
+        if removed == n {
             green("✓")
         } else {
             yellow("⚠")
         },
-        dropped,
+        removed,
         n,
         plural(n)
     );
-    Ok(exit_code(dropped == n))
+    Ok(exit_code(removed == n))
 }
 
 fn run_inner(force: bool, dry_run: bool, should_sync: bool, remote: bool) -> Result<ExitCode> {
-    let workspaces = config::load_workspaces()?;
+    let workspaces = workspace_file::scan_all()?;
     if workspaces.is_empty() {
         println!();
         println!("  {}", dim("No active workspaces."));
@@ -503,7 +562,7 @@ fn sweep_workspaces(
                     (),
                     [
                         dim(&c.ws.project),
-                        bold(&c.ws.branch),
+                        bold(c.ws.label()),
                         c.pr_label(),
                         format!("→ {verdict}"),
                     ],
@@ -557,7 +616,7 @@ fn sweep_workspaces(
                 pc,
                 opts: gc_teardown(c.pr.as_ref(), remote),
             }),
-            Err(e) => failures.push((format!("{}/{}", c.ws.project, c.ws.branch), e.to_string())),
+            Err(e) => failures.push((format!("{}/{}", c.ws.project, c.ws.label()), e.to_string())),
         }
     }
 
@@ -567,7 +626,7 @@ fn sweep_workspaces(
         // The tree already showed which step broke; say what it cost.
         Ok(kept) => failures.extend(
             kept.into_iter()
-                .map(|name| (name, "kept in the registry".to_string())),
+                .map(|name| (name, "kept: run ship gc again to retry".to_string())),
         ),
         Err(e) => {
             broke = true;

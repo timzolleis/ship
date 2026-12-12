@@ -13,7 +13,7 @@ pub fn used() -> Result<HashSet<u16>> {
     let mut used: HashSet<u16> = proxy::get_routes()?.iter().map(|r| r.port).collect();
     let projects = config::load_config()?.projects;
     for project in projects.values() {
-        used.extend(project.port);
+        used.insert(project.port);
         used.extend(project.ports.values());
     }
     for ws in workspace_file::scan(&projects)? {

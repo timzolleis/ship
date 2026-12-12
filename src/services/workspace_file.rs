@@ -1,10 +1,8 @@
-use crate::domain::workspace_id::WorkspaceId;
 use crate::errors::{Error, Result};
 use crate::schema::{ProjectConfig, Workspace, WorkspaceFile};
 use crate::services::config::{self, Lock};
 use crate::services::git;
 use indexmap::IndexMap;
-use serde::Deserialize;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -64,7 +62,7 @@ pub fn lock(worktree: &str) -> Result<Lock> {
 
 /// Every provisioned workspace of `projects`.
 pub fn scan(projects: &IndexMap<String, ProjectConfig>) -> Result<Vec<Workspace>> {
-    migrate_registry()?;
+    refuse_legacy_registry()?;
     let mut found = Vec::new();
     for (alias, pc) in projects {
         // A project whose checkout is gone has no worktrees to list.
@@ -157,104 +155,24 @@ pub fn canonical(path: &str) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| PathBuf::from(path.trim_end_matches('/')))
 }
 
-// -- workspaces.json → workspace files --------------------------------------
-
-/// An entry of the registry from before workspace files.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LegacyEntry {
-    path: String,
-    port: u16,
-    #[serde(default)]
-    ports: IndexMap<String, u16>,
-    #[serde(default)]
-    db_name: Option<String>,
-    proxy_domain: String,
-    created: String,
-    #[serde(default)]
-    bare: bool,
-}
-
-/// Moves `workspaces.json` into workspace files, once. Each entry whose
-/// worktree still exists keeps its port and names — its database and route
-/// stay where they are — under an id made from its domain. Entries whose
-/// worktree is gone are dropped; their database and route are orphans now.
-/// The registry is renamed to `workspaces.json.migrated`, never deleted.
-///
-/// Takes the config-dir lock, which is not reentrant: run it before taking
-/// that lock (`provision` does). The registry only ever goes away, so once it
-/// has, the calls nested under the lock return before locking.
-pub fn migrate_registry() -> Result<()> {
+/// The registry from before workspace files. Its workspaces are invisible
+/// here, and their databases and routes don't match id patterns, so nothing
+/// would ever clean them up: refuse to run until it is migrated by hand
+/// (MIGRATING.md) rather than lose track of them quietly.
+fn refuse_legacy_registry() -> Result<()> {
     let registry = config::config_dir().join("workspaces.json");
-    if !registry.exists() {
-        return Ok(());
+    if registry.exists() {
+        return Err(Error::LegacyRegistry {
+            path: registry.display().to_string(),
+        });
     }
-    let _lock = Lock::take(&config::config_dir())?;
-    // Another process migrated while this one waited.
-    let Some(raw) = config::read_raw(&registry)? else {
-        return Ok(());
-    };
-    let entries: Vec<LegacyEntry> = serde_json::from_str(&raw).map_err(|e| Error::ParseConfig {
-        file: registry.display().to_string(),
-        detail: e.to_string(),
-    })?;
-    let mut taken: Vec<WorkspaceId> = Vec::new();
-    for entry in entries {
-        if !Path::new(&entry.path).is_dir() || read(&entry.path)?.is_some() {
-            continue;
-        }
-        let id = legacy_id(&entry.proxy_domain, &taken);
-        taken.push(id.clone());
-        let file = WorkspaceFile {
-            id,
-            port: entry.port,
-            ports: entry.ports,
-            db_name: entry.db_name,
-            proxy_domain: entry.proxy_domain,
-            created: entry.created,
-            bare: entry.bare,
-        };
-        write(&entry.path, &file)?;
-    }
-    let mut moved = registry.clone().into_os_string();
-    moved.push(".migrated");
-    fs::rename(&registry, &moved).map_err(|e| Error::WriteFile {
-        path: registry.display().to_string(),
-        detail: e.to_string(),
-    })
-}
-
-/// The domain's first label is already the workspace's name in the URL, so it
-/// becomes its id. A bare workspace has no domain and gets fresh words.
-fn legacy_id(proxy_domain: &str, taken: &[WorkspaceId]) -> WorkspaceId {
-    proxy_domain
-        .split('.')
-        .next()
-        .and_then(WorkspaceId::parse)
-        .filter(|id| !taken.contains(id))
-        .or_else(|| {
-            WorkspaceId::generate(crate::domain::workspace_id::random_draw, 64, |id| {
-                taken.contains(id)
-            })
-        })
-        .unwrap_or_else(|| WorkspaceId::from_draw(crate::domain::workspace_id::random_draw()))
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_legacy_domain_becomes_the_id() {
-        let id = legacy_id("feat-web-models.prostats.localhost", &[]);
-        assert_eq!(id.as_str(), "feat-web-models");
-    }
-
-    #[test]
-    fn a_bare_legacy_entry_gets_words() {
-        let id = legacy_id("", &[]);
-        assert!(id.as_str().contains('-'));
-    }
+    use crate::domain::workspace_id::WorkspaceId;
 
     #[test]
     fn written_files_round_trip_and_ignore_themselves() {

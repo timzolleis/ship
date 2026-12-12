@@ -53,33 +53,48 @@ mod tests {
 
     #[test]
     fn finds_unclaimed_matches() {
-        let claimed = names(&["znb_tim_feature"]);
-        let listed = names(&["znb_tim_feature", "znb_old_spike", "znb_dead"]);
+        let claimed = names(&["znb_swift_otter"]);
+        let listed = names(&["znb_swift_otter", "znb_bold_badger", "znb_calm_crane"]);
         assert_eq!(
             find_databases(query(&claimed), &listed),
-            names(&["znb_old_spike", "znb_dead"])
+            names(&["znb_bold_badger", "znb_calm_crane"])
         );
     }
 
     #[test]
     fn keeps_source_and_system_dbs() {
-        let listed = names(&["postgres", "template0", "template1", "znb_dev", "znb_x"]);
-        assert_eq!(find_databases(query(&[]), &listed), names(&["znb_x"]));
+        let listed = names(&[
+            "postgres",
+            "template0",
+            "template1",
+            "znb_dev",
+            "znb_bold_badger",
+        ]);
+        assert_eq!(
+            find_databases(query(&[]), &listed),
+            names(&["znb_bold_badger"])
+        );
     }
 
     #[test]
     fn ignores_other_projects() {
-        let listed = names(&["acme_thing", "znb_x"]);
-        assert_eq!(find_databases(query(&[]), &listed), names(&["znb_x"]));
+        let listed = names(&["acme_bold_badger", "znb_bold_badger", "znb_hand_made"]);
+        assert_eq!(
+            find_databases(query(&[]), &listed),
+            names(&["znb_bold_badger"])
+        );
     }
 
     /// A neighbouring project's workspace shares the server. Its database is
     /// registered, so it must survive even if the patterns overlap.
     #[test]
     fn respects_claims_from_other_projects() {
-        let claimed = names(&["znb_shared"]);
-        let listed = names(&["znb_shared", "znb_x"]);
-        assert_eq!(find_databases(query(&claimed), &listed), names(&["znb_x"]));
+        let claimed = names(&["znb_swift_otter"]);
+        let listed = names(&["znb_swift_otter", "znb_bold_badger"]);
+        assert_eq!(
+            find_databases(query(&claimed), &listed),
+            names(&["znb_bold_badger"])
+        );
     }
 }
 

@@ -1,3 +1,4 @@
+use crate::domain::workspace_name;
 use crate::errors::{Error, Result};
 use crate::schema::{ProjectConfig, ShipConfig};
 use serde::Serialize;
@@ -107,16 +108,29 @@ impl Lock {
     }
 }
 
-/// Load the ship config. A parse failure means the stored file predates the
-/// current schema — surface a friendly "re-run ship init" hint rather than
-/// raw serde noise.
+/// Load the ship config. A parse failure or a pre-id name pattern means the
+/// file predates the current schema: `ConfigOutdated` links MIGRATING.md
+/// rather than showing raw serde noise or naming resources `{branch_slug}`.
 pub fn load_config() -> Result<ShipConfig> {
     let Some(raw) = read_raw(&config_path())? else {
         return Ok(ShipConfig::default());
     };
-    serde_json::from_str(&raw).map_err(|e| Error::ConfigOutdated {
+    let config: ShipConfig = serde_json::from_str(&raw).map_err(|e| Error::ConfigOutdated {
         detail: e.to_string(),
-    })
+    })?;
+    for (alias, project) in &config.projects {
+        let patterns = std::iter::once(&project.worktree.proxy_domain_pattern)
+            .chain(project.database.as_ref().map(|db| &db.name_pattern));
+        if let Some(problem) = patterns
+            .filter_map(|p| workspace_name::name_pattern_problem(p))
+            .next()
+        {
+            return Err(Error::ConfigOutdated {
+                detail: format!("{alias}: {problem}"),
+            });
+        }
+    }
+    Ok(config)
 }
 
 pub fn delete_config() -> Result<()> {

@@ -68,27 +68,11 @@ fn run_inner(cwd: &str, open: bool) -> Result<()> {
             alias,
             project: root,
         } => {
-            let domain = root
-                .domain
-                .clone()
-                .unwrap_or_else(|| format!("{alias}.localhost"));
-            let port = match root.port {
-                Some(p) => p,
-                None => {
-                    // Project registered before root routes existed — allocate and persist.
-                    let p = ports::next_free()?;
-                    let mut updated = root.clone();
-                    updated.domain = Some(domain.clone());
-                    updated.port = Some(p);
-                    config::add_project(&alias, updated)?;
-                    p
-                }
-            };
             ports::check(&root)?;
             UpTarget {
                 project: alias,
-                domain,
-                port,
+                domain: root.domain.clone(),
+                port: root.port,
                 ports: root.ports.clone(),
                 path: root.path.clone(),
             }

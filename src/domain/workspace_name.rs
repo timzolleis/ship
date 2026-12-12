@@ -34,10 +34,10 @@ pub fn resolve_pattern(pattern: &str, vars: &[(&str, &str)]) -> String {
 
 /// True when `candidate` could have been produced by `pattern`.
 ///
-/// The reverse of `resolve_pattern`: each placeholder becomes the character
-/// class it can emit, literals are escaped. The classes are wider than a
-/// generated id, so names from before ids (made from a branch) match too. This
-/// proves shape only — never that a specific workspace produced the name.
+/// The reverse of `resolve_pattern`: `{id}` / `{id_safe}` become exactly the
+/// word pairs ship draws, literals are escaped. So a hand-added route like
+/// `console.znb.localhost` never matches `{id}.znb.localhost`. It still proves
+/// only that ship could have made the name, never which workspace did.
 /// Resolve `{project}` before calling; an unknown placeholder never matches.
 pub fn pattern_matches(pattern: &str, candidate: &str) -> bool {
     let mut re = String::from("^");
@@ -48,8 +48,8 @@ pub fn pattern_matches(pattern: &str, candidate: &str) -> bool {
         };
         re.push_str(&regex::escape(&rest[..open]));
         match &rest[open + 1..close] {
-            "id" => re.push_str("[^/.]+"),
-            "id_safe" => re.push_str("[a-z0-9_]+"),
+            "id" => re.push_str(&WorkspaceId::regex("-")),
+            "id_safe" => re.push_str(&WorkspaceId::regex("_")),
             _ => return false,
         }
         rest = &rest[close + 1..];
@@ -57,6 +57,30 @@ pub fn pattern_matches(pattern: &str, candidate: &str) -> bool {
     re.push_str(&regex::escape(rest));
     re.push('$');
     regex::Regex::new(&re).is_ok_and(|r| r.is_match(candidate))
+}
+
+/// Why `pattern` can't name a workspace's database or domain, if it can't:
+/// it may only use what `resource_names` fills in, and must hold the id, or
+/// every workspace gets the same name. A pre-id `{branch_slug}` would otherwise
+/// land in the domain literally.
+pub fn name_pattern_problem(pattern: &str) -> Option<String> {
+    let placeholders: Vec<&str> = pattern
+        .split('{')
+        .skip(1)
+        .filter_map(|rest| rest.split_once('}').map(|(name, _)| name))
+        .collect();
+    if let Some(bad) = placeholders
+        .iter()
+        .find(|p| !matches!(**p, "id" | "id_safe" | "project"))
+    {
+        return Some(format!(
+            "'{pattern}' uses {{{bad}}}; names use {{id}} / {{id_safe}}"
+        ));
+    }
+    if !placeholders.iter().any(|p| matches!(*p, "id" | "id_safe")) {
+        return Some(format!("'{pattern}' has no {{id}} / {{id_safe}}"));
+    }
+    None
 }
 
 /// The database name and proxy domain for workspace `id`.
@@ -125,7 +149,7 @@ mod tests {
     }
 
     fn id() -> WorkspaceId {
-        WorkspaceId::parse("swift-otter").unwrap()
+        WorkspaceId::from_draw(64 * 37 + 58)
     }
 
     #[test]
@@ -162,15 +186,18 @@ mod tests {
         let p = "znb_{id_safe}";
         assert!(pattern_matches(p, "znb_swift_otter"));
         assert!(
-            pattern_matches(p, "znb_tim_feature"),
-            "a name from before ids still matches"
+            !pattern_matches(p, "znb_tim_feature"),
+            "a branch-made name is not a drawn id"
         );
         assert!(!pattern_matches(p, "acme_swift_otter"));
-        assert!(!pattern_matches(p, "znb_"), "placeholder needs one char");
-        assert!(!pattern_matches(p, "xznb_a"), "anchored at the start");
+        assert!(!pattern_matches(p, "znb_swift-otter"), "safe form uses _");
         assert!(
-            !pattern_matches(p, "znb_a extra"),
-            "safe id is lowercase alnum + _"
+            !pattern_matches(p, "xznb_swift_otter"),
+            "anchored at the start"
+        );
+        assert!(
+            !pattern_matches(p, "znb_swift_otters"),
+            "anchored at the end"
         );
     }
 
@@ -178,8 +205,20 @@ mod tests {
     fn a_domain_id_is_one_label() {
         let p = "{id}.znb.localhost";
         assert!(pattern_matches(p, "swift-otter.znb.localhost"));
-        assert!(!pattern_matches(p, "a.b.znb.localhost"));
+        assert!(
+            !pattern_matches(p, "console.znb.localhost"),
+            "hand-added route"
+        );
+        assert!(!pattern_matches(p, "a.swift-otter.znb.localhost"));
         assert!(!pattern_matches(p, "znb.localhost"));
+    }
+
+    #[test]
+    fn a_name_pattern_needs_the_id_and_nothing_else() {
+        assert_eq!(name_pattern_problem("{id}.{project}.localhost"), None);
+        assert_eq!(name_pattern_problem("{project}_{id_safe}"), None);
+        assert!(name_pattern_problem("{branch_slug}.app.localhost").is_some());
+        assert!(name_pattern_problem("app.localhost").is_some());
     }
 
     #[test]
@@ -189,6 +228,6 @@ mod tests {
 
     #[test]
     fn escapes_pattern_literals() {
-        assert!(!pattern_matches("zn.b_{id_safe}", "znxb_a"));
+        assert!(!pattern_matches("zn.b_{id_safe}", "znxb_swift_otter"));
     }
 }

@@ -309,11 +309,9 @@ why: `kept — 2 unpushed commits`.
 - **`ship gc --orphans`** lists every route matching a project's `proxyDomainPattern`
   and every database on its server matching `database.namePattern` that no workspace
   claims, with ports and sizes. These are what a worktree deleted outside ship (T3 Code
-  removes settled threads' worktrees itself) leaves behind. A pattern only proves
-  shape, so only names holding a word pair ship draws (`swift-otter`) are pre-checked,
-  and only those go with `--force`; a hand-added route like `console.znb.localhost` or a
-  name from before ids is listed for you to pick. An unreachable server is skipped, not
-  treated as empty.
+  removes settled threads' worktrees itself) leaves behind. `{id}` matches only a word
+  pair ship draws (`swift-otter`), so a hand-added route like `console.znb.localhost`
+  never shows up. An unreachable server is skipped, not treated as empty.
 - **`ship gc --sessions`** finds coding-agent transcript directories whose flattened
   path falls under a project's worktree prefix but no longer exists on disk. Only paths
   ship could have created are considered.
@@ -409,8 +407,7 @@ branch:
 
 `id_safe` turns `-` into `_`. `branch_slug` turns `/` into `-`. The patterns live in the
 project config and can be edited; `{project}` is also available as a placeholder.
-Configs from before ids, with `{branch_slug}` / `{branch_slug_safe}` in the database or
-domain pattern, read as `{id}` / `{id_safe}`.
+Coming from a ship with branch-named workspaces? See [MIGRATING.md](MIGRATING.md).
 
 ### What a workspace looks like on disk
 
@@ -471,7 +468,6 @@ All state lives in `~/.config/ship/`:
 | File | Contents |
 |---|---|
 | `config.json` | Projects, editor, `autoOpenEditor`, `deleteAgentSessions` |
-| `workspaces.json.migrated` | The registry from before workspace files, moved aside once its live entries were written into their worktrees |
 | `update-cache.json` | Last release check |
 | `Caddyfile` | Proxy routes, one block per domain |
 | `caddy-data/` | Caddy TLS certificates and the CA (`caddy/pki/authorities/local/root.crt`) |
@@ -533,8 +529,8 @@ same pool as the routes, so no two collide. None is routed through the proxy.
 
 `database.runtime` can also be `{ "_tag": "local" }` to run the Postgres CLI tools on
 the host instead of inside a container. Leave `database` out for a project without
-Postgres. Older configs with a flat `env.autoDetected` map or a `worktree.dbNamePattern`
-are still read and rewritten to the current shape on the next save.
+Postgres. ship refuses a config in an older shape and points at
+[MIGRATING.md](MIGRATING.md).
 
 ### Agent sessions
 

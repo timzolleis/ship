@@ -1,7 +1,6 @@
 use crate::commands::teardown as teardown_ui;
 use crate::domain::orphans::{self, OrphanQuery};
 use crate::domain::remote_branch::{self, RemoteBranchPolicy};
-use crate::domain::workspace_id::WorkspaceId;
 use crate::domain::workspace_name::{resolve_pattern, worktree_in_root};
 use crate::errors::{Error, Result};
 use crate::fmt::{bold, dim, green, red, yellow};
@@ -234,12 +233,6 @@ impl Orphan {
         }
     }
 
-    /// Only a name ship drew is evidence ship made it; a hand-added route
-    /// (`console.znb.localhost`) or a pre-id name matches the pattern too.
-    fn drawn(&self) -> bool {
-        WorkspaceId::names_drawn(self.name())
-    }
-
     fn kind(&self) -> &'static str {
         match self.resource {
             Resource::Database(_) => "database",
@@ -266,7 +259,7 @@ fn collect_orphans(projects: &IndexMap<String, ProjectConfig>) -> Result<Scan> {
     let claimed_domains: Vec<String> = live
         .iter()
         .map(|w| w.file.proxy_domain.clone())
-        .chain(projects.values().filter_map(|p| p.domain.clone()))
+        .chain(projects.values().map(|p| p.domain.clone()))
         .collect();
     let routes = proxy::get_routes()?;
 
@@ -375,8 +368,8 @@ fn orphan_row(o: &Orphan) -> Row<Orphan> {
     }
 }
 
-/// Checkbox picker over the orphans, the ones ship drew checked, then one
-/// confirm for the whole set.
+/// Checkbox picker over the orphans, every one checked — patterns match only
+/// drawn ids, so nothing else lands here — then one confirm for the set.
 fn pick_orphans(
     orphans: &[Orphan],
     projects: &IndexMap<String, ProjectConfig>,
@@ -384,7 +377,7 @@ fn pick_orphans(
     let sizes = size_stream(orphans, projects);
     let rows = orphans
         .iter()
-        .map(|o| orphan_row(o).checked(o.drawn()))
+        .map(|o| orphan_row(o).checked(true))
         .collect();
 
     let picked = Picker::new("Select orphans to remove", rows)
@@ -447,19 +440,14 @@ fn sweep_orphans(force: bool, dry_run: bool) -> Result<ExitCode> {
     if dry_run {
         let rows: Vec<Row<Orphan>> = orphans.iter().map(orphan_row).collect();
         let table = Table::measure(&rows);
-        for (r, o) in rows.iter().zip(&orphans) {
-            let verdict = if o.drawn() {
-                yellow("→ would remove")
-            } else {
-                dim("→ keep: not a name ship drew; pick it without --force")
-            };
-            println!("  {} {}", table.line(r, ""), verdict);
+        for r in &rows {
+            println!("  {} {}", table.line(r, ""), yellow("→ would remove"));
         }
         return Ok(ExitCode::SUCCESS);
     }
 
     let picked = if force {
-        orphans.into_iter().filter(Orphan::drawn).collect()
+        orphans
     } else {
         pick_orphans(&orphans, &projects)?
     };

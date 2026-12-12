@@ -364,8 +364,6 @@ pub fn provision(input: &ProvisionInput) -> Result<ProvisionOutcome> {
     let alias = input.project_alias;
     let worktree = input.worktree;
     ports::check(pc)?;
-    // Before any lock: migrating takes the config-dir lock `allocate` holds.
-    workspace_file::migrate_registry()?;
     let _held = workspace_file::lock(worktree)?;
     let existing = workspace_file::read(worktree)?;
     let branch = git::current_branch(worktree)?;

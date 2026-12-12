@@ -99,18 +99,10 @@ pub struct EnvVarConfig {
 // Database config
 // ---------------------------------------------------------------------------
 
-fn default_host() -> String {
-    "localhost".to_string()
-}
-
-fn default_db_port() -> u16 {
-    5432
-}
-
 /// The project's postgres server. Absent when the project has none — every
 /// database step then skips (create, teardown, sync) or fails with
 /// `Error::NoDatabase` (reset, db exec, open db).
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DatabaseConfig {
     pub runtime: ExecutionRuntime,
@@ -149,7 +141,7 @@ pub struct CommandsConfig {
 /// Var name → how its value is rewritten, for one .env file.
 pub type EnvFileVars = IndexMap<String, EnvVarConfig>;
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct EnvConfig {
     /// .env path (relative to the project root) → its vars.
     ///
@@ -159,39 +151,6 @@ pub struct EnvConfig {
     pub files: IndexMap<String, EnvFileVars>,
 }
 
-// Pre-per-file shape: a flat `autoDetected` map applied to every file. Decoded
-// by fanning each var out to all files (exactly what the old patcher did), then
-// canonically written back on the next save.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum EnvConfigRepr {
-    PerFile {
-        files: IndexMap<String, EnvFileVars>,
-    },
-    Flat {
-        files: Vec<String>,
-        #[serde(default, rename = "autoDetected")]
-        auto_detected: EnvFileVars,
-    },
-}
-
-impl<'de> Deserialize<'de> for EnvConfig {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        Ok(match EnvConfigRepr::deserialize(d)? {
-            EnvConfigRepr::PerFile { files } => EnvConfig { files },
-            EnvConfigRepr::Flat {
-                files,
-                auto_detected,
-            } => EnvConfig {
-                files: files
-                    .into_iter()
-                    .map(|f| (f, auto_detected.clone()))
-                    .collect(),
-            },
-        })
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorktreeConfig {
@@ -199,20 +158,17 @@ pub struct WorktreeConfig {
     pub proxy_domain_pattern: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProjectConfig {
     pub path: String,
-    /// Root checkout route. Absent on projects registered before root routes
-    /// existed — `ship up` backfills.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub domain: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub port: Option<u16>,
+    /// The main checkout's route.
+    pub domain: String,
+    pub port: u16,
     /// Extra ports beside the routed one, by name → the root checkout's port.
     /// Each workspace gets its own (`Workspace::ports`); none is routed.
     #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
     pub ports: IndexMap<String, u16>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database: Option<DatabaseConfig>,
     pub commands: CommandsConfig,
     pub env: EnvConfig,
@@ -222,96 +178,6 @@ pub struct ProjectConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub copy: Vec<String>,
     pub worktree: WorktreeConfig,
-}
-
-// Decoded through a repr: the workspace database-name pattern used to live in
-// `worktree.dbNamePattern`. It moves into `database.namePattern` here, and the
-// next save writes the new shape. A project without a database drops it.
-//
-// Database and domain patterns used to name resources after the branch; they
-// name them after the workspace id now (`id_placeholders`).
-#[derive(Deserialize)]
-struct DatabaseRepr {
-    runtime: ExecutionRuntime,
-    user: String,
-    source: String,
-    // Configs written before host/port existed only ever meant localhost:5432.
-    #[serde(default = "default_host")]
-    host: String,
-    #[serde(default = "default_db_port")]
-    port: u16,
-    #[serde(default, rename = "namePattern")]
-    name_pattern: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WorktreeRepr {
-    dir_pattern: String,
-    proxy_domain_pattern: String,
-    #[serde(default)]
-    db_name_pattern: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct ProjectConfigRepr {
-    path: String,
-    #[serde(default)]
-    domain: Option<String>,
-    #[serde(default)]
-    port: Option<u16>,
-    #[serde(default)]
-    ports: IndexMap<String, u16>,
-    #[serde(default)]
-    database: Option<DatabaseRepr>,
-    commands: CommandsConfig,
-    env: EnvConfig,
-    #[serde(default)]
-    copy: Vec<String>,
-    worktree: WorktreeRepr,
-}
-
-/// A resource-name pattern from before workspace ids, moved onto the id:
-/// `{branch_slug_safe}` → `{id_safe}`, `{branch_slug}` → `{id}`.
-fn id_placeholders(pattern: String) -> String {
-    pattern
-        .replace("{branch_slug_safe}", "{id_safe}")
-        .replace("{branch_slug}", "{id}")
-}
-
-impl<'de> Deserialize<'de> for ProjectConfig {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
-        let r = ProjectConfigRepr::deserialize(d)?;
-        let database = match r.database {
-            None => None,
-            Some(db) => Some(DatabaseConfig {
-                name_pattern: db
-                    .name_pattern
-                    .or(r.worktree.db_name_pattern)
-                    .map(id_placeholders)
-                    .ok_or_else(|| serde::de::Error::missing_field("database.namePattern"))?,
-                runtime: db.runtime,
-                user: db.user,
-                source: db.source,
-                host: db.host,
-                port: db.port,
-            }),
-        };
-        Ok(ProjectConfig {
-            path: r.path,
-            domain: r.domain,
-            port: r.port,
-            ports: r.ports,
-            database,
-            commands: r.commands,
-            env: r.env,
-            copy: r.copy,
-            worktree: WorktreeConfig {
-                dir_pattern: r.worktree.dir_pattern,
-                proxy_domain_pattern: id_placeholders(r.worktree.proxy_domain_pattern),
-            },
-        })
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -414,22 +280,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn flat_config_fans_out_to_every_file() {
-        let env: EnvConfig = serde_json::from_str(
-            r#"{
-              "files": ["packages/api-server/.env", "apps/console/.env"],
-              "autoDetected": { "DATABASE_URL": { "type": "database_url" } }
-            }"#,
-        )
-        .unwrap();
-
-        assert_eq!(env.files.len(), 2);
-        for vars in env.files.values() {
-            assert_eq!(vars["DATABASE_URL"].var_type, EnvVarType::DatabaseUrl);
-        }
-    }
-
-    #[test]
     fn per_file_config_round_trips() {
         let json = r#"{
           "files": {
@@ -449,39 +299,31 @@ mod tests {
         assert_eq!(reparsed.files.len(), 1);
     }
 
-    const PROJECT_REST: &str = r#""path": "/repo", "commands": {}, "env": { "files": {} }"#;
+    const PROJECT_REST: &str = r#""path": "/repo", "domain": "app.localhost", "port": 5174, "commands": {}, "env": { "files": {} }"#;
 
     #[test]
-    fn legacy_db_name_pattern_moves_into_database() {
+    fn a_project_round_trips() {
         let json = format!(
             r#"{{ {PROJECT_REST},
-              "database": {{ "runtime": {{ "_tag": "local" }}, "user": "postgres", "source": "app" }},
-              "worktree": {{ "dirPattern": "../app-{{branch_slug}}/", "proxyDomainPattern": "{{branch_slug}}.app.localhost", "dbNamePattern": "app_{{branch_slug_safe}}" }} }}"#
+              "database": {{ "runtime": {{ "_tag": "local" }}, "user": "postgres", "source": "app", "host": "localhost", "port": 5432, "namePattern": "app_{{id_safe}}" }},
+              "worktree": {{ "dirPattern": "../app-{{branch_slug}}/", "proxyDomainPattern": "{{id}}.app.localhost" }} }}"#
         );
         let pc: ProjectConfig = serde_json::from_str(&json).unwrap();
-        let db = pc.database.as_ref().unwrap();
-        assert_eq!(db.name_pattern, "app_{id_safe}");
-        assert_eq!((db.host.as_str(), db.port), ("localhost", 5432));
-
         let written = serde_json::to_value(&pc).unwrap();
         assert_eq!(written["database"]["namePattern"], "app_{id_safe}");
-        assert_eq!(
-            written["worktree"]["proxyDomainPattern"],
-            "{id}.app.localhost"
-        );
-        assert_eq!(written["worktree"]["dirPattern"], "../app-{branch_slug}/");
-        assert!(written["worktree"].get("dbNamePattern").is_none());
+        assert_eq!(written["domain"], "app.localhost");
+        assert!(written.get("ports").is_none(), "empty ports stay out");
     }
 
+    /// Older shapes (`worktree.dbNamePattern`, no root route) are refused,
+    /// not guessed at: `load_config` turns this into `ConfigOutdated`, which
+    /// links MIGRATING.md.
     #[test]
-    fn project_without_a_database_drops_the_pattern() {
-        let json = format!(
-            r#"{{ {PROJECT_REST},
-              "worktree": {{ "dirPattern": "../app-{{branch_slug}}/", "proxyDomainPattern": "{{branch_slug}}.app.localhost", "dbNamePattern": "app_{{branch_slug_safe}}" }} }}"#
-        );
-        let pc: ProjectConfig = serde_json::from_str(&json).unwrap();
-        assert!(pc.database.is_none());
-        assert!(serde_json::to_value(&pc).unwrap().get("database").is_none());
+    fn an_older_config_shape_is_refused() {
+        let old = r#"{ "path": "/repo", "commands": {}, "env": { "files": {} },
+          "database": { "runtime": { "_tag": "local" }, "user": "postgres", "source": "app" },
+          "worktree": { "dirPattern": "../app-{branch_slug}/", "proxyDomainPattern": "{branch_slug}.app.localhost", "dbNamePattern": "app_{branch_slug_safe}" } }"#;
+        assert!(serde_json::from_str::<ProjectConfig>(old).is_err());
     }
 
     #[test]
@@ -512,7 +354,7 @@ mod tests {
         assert_eq!(serde_json::to_value(&file).unwrap()["ports"]["api"], 5175);
 
         let pc: ProjectConfig = serde_json::from_str(&format!(
-            r#"{{ {PROJECT_REST}, "worktree": {{ "dirPattern": "../a-{{branch_slug}}/", "proxyDomainPattern": "{{branch_slug}}.a.localhost" }} }}"#
+            r#"{{ {PROJECT_REST}, "worktree": {{ "dirPattern": "../a-{{branch_slug}}/", "proxyDomainPattern": "{{id}}.a.localhost" }} }}"#
         ))
         .unwrap();
         assert!(pc.ports.is_empty());

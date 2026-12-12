@@ -561,10 +561,10 @@ fn run_inner(mut opts: InitArgs) -> Result<()> {
     // 6. Root checkout route — reuse domain/port if registered before.
     let root_domain = existing
         .as_ref()
-        .and_then(|e| e.domain.clone())
+        .map(|e| e.domain.clone())
         .unwrap_or_else(|| format!("{alias}.localhost"));
-    let root_port = match existing.as_ref().and_then(|e| e.port) {
-        Some(p) => p,
+    let root_port = match existing.as_ref() {
+        Some(e) => e.port,
         None => ports::next_free()?,
     };
     let named_ports = resolve_named_ports(
@@ -579,8 +579,8 @@ fn run_inner(mut opts: InitArgs) -> Result<()> {
     // 7. Build the config — keep customized worktree patterns.
     let project = ProjectConfig {
         path: project_path,
-        domain: Some(root_domain.clone()),
-        port: Some(root_port),
+        domain: root_domain.clone(),
+        port: root_port,
         ports: named_ports,
         database,
         commands: CommandsConfig {

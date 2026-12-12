@@ -26,7 +26,7 @@ pub enum Error {
     ParseConfig { file: String, detail: String },
 
     #[error(
-        "Config format has changed — run 'ship init' to re-register your projects.\n  ({detail})"
+        "config.json doesn't match this ship ({detail}). Run 'ship init' to re-register, or migrate it: https://github.com/timzolleis/ship/blob/main/MIGRATING.md"
     )]
     ConfigOutdated { detail: String },
 
@@ -100,6 +100,9 @@ pub enum Error {
         "'{path}' is the project's main checkout. Run 'ship provision' in one of its worktrees."
     )]
     ProvisionMainCheckout { path: String },
+
+    #[error("'{path}' is the workspace registry from an older ship. Migrate it first: https://github.com/timzolleis/ship/blob/main/MIGRATING.md")]
+    LegacyRegistry { path: String },
 
     #[error("No free workspace id: every draw clashed with a workspace or an orphan. Run 'ship gc --orphans', then try again.")]
     NoFreeWorkspaceId,

@@ -29,25 +29,16 @@ impl WorkspaceId {
             .find(|id| !taken(id))
     }
 
-    /// For a migrated workspace: whatever name it had, as long as it is a
-    /// valid id (lowercase letters, digits, `-`).
-    pub fn parse(raw: &str) -> Option<WorkspaceId> {
-        let valid = !raw.is_empty()
-            && raw
-                .chars()
-                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
-        valid.then(|| WorkspaceId(raw.to_string()))
-    }
-
-    /// True when `name` contains an adjective-noun pair ship draws, joined
-    /// by `-` (a domain label) or `_` (a database name): evidence ship made
-    /// it, where matching a pattern only proves shape. `console` or a legacy
-    /// branch slug is not.
-    pub fn names_drawn(name: &str) -> bool {
-        name.split(['.', '_', '-'])
-            .collect::<Vec<_>>()
-            .windows(2)
-            .any(|w| ADJECTIVES.contains(&w[0]) && NOUNS.contains(&w[1]))
+    /// A regex matching exactly the ids ship draws, words joined by `sep`
+    /// (`-` in a domain, `_` in a database name). Unanchored, for embedding
+    /// in a name pattern.
+    pub fn regex(sep: &str) -> String {
+        format!(
+            "(?:{})(?:{})(?:{})",
+            ADJECTIVES.join("|"),
+            regex::escape(sep),
+            NOUNS.join("|")
+        )
     }
 
     pub fn as_str(&self) -> &str {
@@ -100,17 +91,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn drawn_names_are_told_from_hand_made_ones() {
-        let id = WorkspaceId::from_draw(7);
-        assert!(WorkspaceId::names_drawn(&format!("{id}.znb.localhost")));
-        assert!(WorkspaceId::names_drawn(&format!("znb_{}", id.safe())));
-        assert!(!WorkspaceId::names_drawn("console.znb.localhost"));
-        assert!(!WorkspaceId::names_drawn(
-            "feat-web-models.statistics.localhost"
-        ));
-    }
-
-    #[test]
     fn draws_two_words_joined_by_a_dash() {
         assert_eq!(WorkspaceId::from_draw(0).as_str(), "amber-badger");
         assert_eq!(WorkspaceId::from_draw(64 * 37 + 58).as_str(), "swift-otter");
@@ -143,13 +123,5 @@ mod tests {
         all.sort();
         all.dedup();
         assert_eq!(all.len(), ADJECTIVES.len() + NOUNS.len(), "no duplicates");
-    }
-
-    #[test]
-    fn parse_takes_legacy_names_and_rejects_the_rest() {
-        assert!(WorkspaceId::parse("feat-web-models").is_some());
-        assert!(WorkspaceId::parse("Feat").is_none());
-        assert!(WorkspaceId::parse("a/b").is_none());
-        assert!(WorkspaceId::parse("").is_none());
     }
 }

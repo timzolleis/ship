@@ -1,11 +1,11 @@
 use crate::commands::list;
-use crate::domain::workspace_locate::locate_workspace;
+use crate::domain::workspace_locate::find_workspace;
 use crate::errors::{Error, Result};
 use crate::fmt::bold;
 use crate::prompt;
 use crate::schema::Workspace;
 use crate::services::database::{self, DbTarget};
-use crate::services::{config, editor, shell};
+use crate::services::{config, editor, shell, workspace_file};
 use crate::ui::Row;
 use crate::util::cwd_string;
 use std::process::ExitCode;
@@ -27,21 +27,22 @@ fn split_args(first: Option<&str>, second: Option<&str>) -> (Option<String>, Str
     }
 }
 
-/// Domain locate (cwd / branch) with interactive picker fallback. The picker
-/// only fires when no branch query was given and cwd did not match — a branch
-/// query that matches nothing is an error.
+/// The queried workspace, else the one you are in, else a picker. A query that
+/// matches nothing is an error, never a picker.
 fn resolve_workspace(
     branch_arg: Option<&str>,
     workspaces: &[Workspace],
     cwd: &str,
 ) -> Result<Workspace> {
-    if let Some(w) = locate_workspace(workspaces, cwd, branch_arg) {
-        return Ok(w.clone());
-    }
-    if let Some(branch) = branch_arg {
-        return Err(Error::WorkspaceNotFound {
-            branch: branch.to_string(),
+    if let Some(query) = branch_arg {
+        return find_workspace(workspaces, query).cloned().ok_or_else(|| {
+            Error::WorkspaceNotFound {
+                query: query.to_string(),
+            }
         });
+    }
+    if let Some(w) = workspace_file::current(cwd)? {
+        return Ok(w);
     }
     if workspaces.is_empty() {
         return Err(Error::NoActiveWorkspaces);
@@ -68,23 +69,23 @@ pub fn run(first: Option<String>, second: Option<String>) -> ExitCode {
 }
 
 fn run_inner(first: Option<String>, second: Option<String>) -> Result<()> {
-    let workspaces = config::load_workspaces()?;
+    let workspaces = workspace_file::scan_all()?;
     let (branch_arg, target) = split_args(first.as_deref(), second.as_deref());
     let workspace = resolve_workspace(branch_arg.as_deref(), &workspaces, &cwd_string())?;
     let project_config = config::get_project(&workspace.project)?;
 
     match target.as_str() {
         "editor" => {
-            println!("  Opening {}...", bold(&workspace.branch));
+            println!("  Opening {}...", bold(workspace.label()));
             editor::open(&workspace.path);
         }
         "url" => {
-            let url = format!("https://{}", workspace.proxy_domain);
+            let url = format!("https://{}", workspace.file.proxy_domain);
             println!("  Opening {}...", bold(&url));
             shell::exec("open", &[&url])?;
         }
         "db" => {
-            let (Some(db), Some(name)) = (&project_config.database, &workspace.db_name) else {
+            let (Some(db), Some(name)) = (&project_config.database, &workspace.file.db_name) else {
                 return Err(Error::NoDatabase {
                     alias: workspace.project.clone(),
                 });

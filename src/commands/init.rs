@@ -1,4 +1,5 @@
 use crate::domain::detect::{DatabaseFound, Field, LeftEmpty};
+use crate::domain::name_pattern::{DbNamePattern, DirPattern, DomainPattern};
 use crate::domain::ports as domain_ports;
 use crate::errors::{Error, Result};
 use crate::fmt::{blue, bold, dim, green, yellow};
@@ -309,10 +310,17 @@ fn prompt_scope(flag: Vec<String>, label: &str, seed: &[String]) -> Result<Vec<S
 // Database
 // ---------------------------------------------------------------------------
 
+fn default_db_name_pattern() -> DbNamePattern {
+    DbNamePattern::parse("{project}_{id_safe}").expect("valid pattern")
+}
+
+fn default_domain_pattern() -> DomainPattern {
+    DomainPattern::parse("{id}.{project}.localhost").expect("valid pattern")
+}
+
 /// Confirm or override the database: stored config on re-init, else what
 /// detection found. Flags win; no database means no prompts.
 fn resolve_database(
-    alias: &str,
     stored: Option<DatabaseConfig>,
     found: Option<DatabaseFound>,
     opts: &mut InitArgs,
@@ -324,7 +332,7 @@ fn resolve_database(
             source: found.source,
             host: found.host,
             port: found.port,
-            name_pattern: format!("{alias}_{{branch_slug_safe}}"),
+            name_pattern: default_db_name_pattern(),
         })
     });
     let Some(mut db) = base else {
@@ -467,6 +475,15 @@ fn run_inner(mut opts: InitArgs) -> Result<()> {
         "--alias",
     )?;
 
+    // Before any prompt: an alias the default names can't hold fails now, not
+    // after ten answers. Custom patterns are checked again before saving.
+    if let Some(problem) = default_domain_pattern()
+        .check(&alias)
+        .or_else(|| default_db_name_pattern().check(&alias))
+    {
+        return Err(Error::InvalidProjectNames { alias, problem });
+    }
+
     // Re-running init on a known alias updates it — prompts default to stored values.
     let existing = ship_config.projects.get(&alias).cloned();
     if existing.is_some() {
@@ -526,7 +543,6 @@ fn run_inner(mut opts: InitArgs) -> Result<()> {
     // 4. Database: stored, else detected, else none.
     let detected_commands = std::mem::take(&mut detected.commands);
     let database = resolve_database(
-        &alias,
         existing.as_ref().and_then(|e| e.database.clone()),
         detected.database.take(),
         &mut opts,
@@ -561,10 +577,10 @@ fn run_inner(mut opts: InitArgs) -> Result<()> {
     // 6. Root checkout route — reuse domain/port if registered before.
     let root_domain = existing
         .as_ref()
-        .and_then(|e| e.domain.clone())
+        .map(|e| e.domain.clone())
         .unwrap_or_else(|| format!("{alias}.localhost"));
-    let root_port = match existing.as_ref().and_then(|e| e.port) {
-        Some(p) => p,
+    let root_port = match existing.as_ref() {
+        Some(e) => e.port,
         None => ports::next_free()?,
     };
     let named_ports = resolve_named_ports(
@@ -579,8 +595,8 @@ fn run_inner(mut opts: InitArgs) -> Result<()> {
     // 7. Build the config — keep customized worktree patterns.
     let project = ProjectConfig {
         path: project_path,
-        domain: Some(root_domain.clone()),
-        port: Some(root_port),
+        domain: root_domain.clone(),
+        port: root_port,
         ports: named_ports,
         database,
         commands: CommandsConfig {
@@ -590,14 +606,23 @@ fn run_inner(mut opts: InitArgs) -> Result<()> {
         },
         env: EnvConfig { files: env_files },
         copy: copy_paths,
-        worktree: existing
-            .as_ref()
-            .map(|e| e.worktree.clone())
-            .unwrap_or_else(|| WorktreeConfig {
-                dir_pattern: format!("../{dir_name}-{{branch_slug}}/"),
-                proxy_domain_pattern: format!("{{branch_slug}}.{alias}.localhost"),
-            }),
+        worktree: match existing.as_ref() {
+            Some(e) => e.worktree.clone(),
+            None => WorktreeConfig {
+                // The directory name is the one literal from outside: a `{`
+                // in it would read as a placeholder.
+                dir_pattern: DirPattern::parse(&format!("../{dir_name}-{{branch_slug}}/"))
+                    .map_err(|problem| Error::InvalidProjectNames {
+                        alias: alias.clone(),
+                        problem,
+                    })?,
+                proxy_domain_pattern: default_domain_pattern(),
+            },
+        },
     };
+    if let Some(problem) = config::project_names_problem(&alias, &project) {
+        return Err(Error::InvalidProjectNames { alias, problem });
+    }
     let left_empty = still_empty(left_empty, &project);
 
     config::add_project(&alias, project)?;

@@ -1,8 +1,7 @@
-use crate::domain::workspace_locate::locate_workspace;
 use crate::errors::{Error, Result};
 use crate::fmt::bold;
-use crate::services::config;
 use crate::services::database::{self, DbTarget};
+use crate::services::{config, workspace_file};
 use crate::util::cwd_string;
 use std::process::ExitCode;
 
@@ -24,13 +23,12 @@ pub fn run_exec(sql: &str) -> ExitCode {
 }
 
 fn exec_inner(sql: &str) -> Result<()> {
-    let workspaces = config::load_workspaces()?;
-    let Some(workspace) = locate_workspace(&workspaces, &cwd_string(), None) else {
+    let Some(workspace) = workspace_file::current(&cwd_string())? else {
         return Err(Error::NotInWorkspace);
     };
 
     let project_config = config::get_project(&workspace.project)?;
-    let (Some(db), Some(name)) = (&project_config.database, &workspace.db_name) else {
+    let (Some(db), Some(name)) = (&project_config.database, &workspace.file.db_name) else {
         return Err(Error::NoDatabase {
             alias: workspace.project.clone(),
         });

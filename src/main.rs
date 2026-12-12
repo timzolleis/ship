@@ -54,26 +54,29 @@ enum Cmd {
         /// Never open the editor
         #[arg(long, overrides_with = "editor")]
         no_editor: bool,
-        /// Worktree, copied files, .env files and install only: no database, port or route. A later `ship create` without --bare adds them
+        /// Worktree, copied files, .env files and install only: no database, port or route. A later `ship provision` adds them
         #[arg(long)]
         bare: bool,
     },
-    /// Provision the checkout in the current directory as a workspace: database, .env, ports, install, route. Project and branch come from git; never opens an editor
-    Adopt,
+    /// Give a worktree everything a workspace has: id, ports, database, .env, install, route. Safe to run again; resumes a run that died. Whoever made the worktree (T3 Code, rex, git) calls this; never opens an editor
+    Provision {
+        /// The worktree (default: the current directory)
+        path: Option<String>,
+        /// Copied files, .env files and install only: no database, port or route
+        #[arg(long)]
+        bare: bool,
+    },
     /// Tear down a workspace: route, database, worktree, local branch, and the remote branch once its PR is closed or merged
     Down {
         /// Project alias (default: the workspace containing the current directory)
         project: Option<String>,
-        /// Branch of the workspace to tear down
+        /// Branch or id of the workspace to tear down
         branch: Option<String>,
         /// Skip the confirmation and remove a dirty worktree; required without a terminal
         #[arg(long, short = 'f')]
         force: bool,
-        /// Only drop the workspace database; keep the worktree and branches
-        #[arg(long)]
-        db_only: bool,
         /// Delete the remote branch regardless of pull-request state
-        #[arg(long, conflicts_with = "db_only")]
+        #[arg(long)]
         remote: bool,
     },
     /// List active workspaces
@@ -117,20 +120,9 @@ enum Cmd {
         /// Target after a branch: editor, url, db
         second: Option<String>,
     },
-    /// Register worktrees created outside ship
-    Index {
-        /// Only this project (default: every project)
-        project: Option<String>,
-        /// Index every candidate without asking; required without a terminal
-        #[arg(long, short = 'a')]
-        all: bool,
-        /// Show what would be indexed
-        #[arg(long)]
-        dry_run: bool,
-    },
     /// Clean up workspaces whose PR is merged
     Gc {
-        /// Skip the picker: take every merged workspace (or every orphan with --databases/--sessions)
+        /// Skip the picker: take every merged workspace (or every orphan with --orphans/--sessions)
         #[arg(long, short = 'f')]
         force: bool,
         /// Show what would be cleaned up
@@ -140,13 +132,13 @@ enum Cmd {
         #[arg(long, short = 's')]
         sync: bool,
         /// Sweep orphaned agent sessions instead of workspaces
-        #[arg(long, conflicts_with = "databases")]
+        #[arg(long, conflicts_with = "orphans")]
         sessions: bool,
-        /// Sweep orphaned databases instead of workspaces
+        /// Sweep databases and routes no workspace claims (left by worktrees deleted outside ship) instead of workspaces
         #[arg(long)]
-        databases: bool,
+        orphans: bool,
         /// Delete remote branches regardless of pull-request state
-        #[arg(long, conflicts_with_all = ["sessions", "databases"])]
+        #[arg(long, conflicts_with_all = ["sessions", "orphans"])]
         remote: bool,
     },
     /// Download and install the latest release
@@ -173,8 +165,8 @@ fn help_text() -> String {
 
   {lifecycle}
     {create} [project] [branch] [--no-editor] [--bare]   Create or resume a workspace
-    {adopt}                         Provision the worktree you are in
-    {down}   [project] [branch] [--remote]   Tear down a workspace
+    {provision} [path] [--bare]     Provision a worktree (default: the one you are in)
+    {down}   [project] [branch|id] [--remote]   Tear down a workspace
     {ls}     [project] [--json]     List active workspaces
 
   {dev_server}
@@ -198,9 +190,8 @@ fn help_text() -> String {
     {sync}   <project>              Fetch, pull main, migrate source db
     {reset}                        Reset workspace database
     {open}   [editor|url|db]        Open editor, browser, or psql
-    {index}  [project] [--all] [--dry-run]   Register pre-existing worktrees
     {gc}     [--force] [--dry-run] [--sync] [--remote]  Clean up merged workspaces
-    {gc}     --databases            Clean up databases no workspace claims
+    {gc}     --orphans              Clean up databases and routes no workspace claims
     {gc}     --sessions             Clean up agent sessions with no worktree left
     {update}                        Download and install the latest release
 
@@ -231,7 +222,7 @@ fn help_text() -> String {
         config_sessions = blue("config sessions"),
         lifecycle = bold("Workspace Lifecycle"),
         create = blue("create"),
-        adopt = blue("adopt"),
+        provision = blue("provision"),
         down = blue("down"),
         ls = blue("ls"),
         dev_server = bold("Dev Server"),
@@ -253,7 +244,6 @@ fn help_text() -> String {
         sync = blue("sync"),
         reset = blue("reset"),
         open = blue("open"),
-        index = blue("index"),
         gc = blue("gc"),
         update = blue("update"),
         agents = bold("Agents"),
@@ -288,14 +278,13 @@ fn dispatch(cmd: Cmd) -> ExitCode {
             };
             commands::create::run(project, branch, base, editor, bare)
         }
-        Cmd::Adopt => commands::adopt::run(),
+        Cmd::Provision { path, bare } => commands::provision::run(path, bare),
         Cmd::Down {
             project,
             branch,
             force,
-            db_only,
             remote,
-        } => commands::down::run(project, branch, force, db_only, remote),
+        } => commands::down::run(project, branch, force, remote),
         Cmd::Ls {
             project,
             no_pr,
@@ -313,19 +302,14 @@ fn dispatch(cmd: Cmd) -> ExitCode {
         Cmd::Sync { project } => commands::sync::run(project),
         Cmd::Reset => commands::reset::run(),
         Cmd::Open { first, second } => commands::open::run(first, second),
-        Cmd::Index {
-            project,
-            all,
-            dry_run,
-        } => commands::index::run(project, all, dry_run),
         Cmd::Gc {
             force,
             dry_run,
             sync,
             sessions,
-            databases,
+            orphans,
             remote,
-        } => commands::gc::run(force, dry_run, sync, sessions, databases, remote),
+        } => commands::gc::run(force, dry_run, sync, sessions, orphans, remote),
         Cmd::Update => commands::update::run(),
         Cmd::RefreshUpdateCache => {
             let _ = services::updater::refresh_cache();

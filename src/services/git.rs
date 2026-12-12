@@ -7,7 +7,8 @@ use std::sync::{Mutex, MutexGuard, OnceLock};
 
 pub struct WorktreeEntry {
     pub path: String,
-    pub branch: String,
+    /// None on a detached HEAD.
+    pub branch: Option<String>,
 }
 
 fn run(repo: &str, args: &[&str]) -> Result<ExecResult> {
@@ -121,22 +122,32 @@ pub fn worktree_remove(repo: &str, path: &str, force: bool) -> Result<Removal> {
     run(repo, &args).map(|_| Removal::Removed)
 }
 
+/// Every checkout of `repo`, the main one first, detached ones included.
 pub fn worktree_list(repo: &str) -> Result<Vec<WorktreeEntry>> {
     let r = run(repo, &["worktree", "list", "--porcelain"])?;
-    let mut entries = Vec::new();
-    let mut current_path = String::new();
-    for line in r.stdout.split('\n') {
-        if let Some(rest) = line.strip_prefix("worktree ") {
-            current_path = rest.to_string();
-        }
-        if let Some(branch) = line.strip_prefix("branch refs/heads/") {
-            entries.push(WorktreeEntry {
-                path: current_path.clone(),
-                branch: branch.to_string(),
-            });
-        }
-    }
-    Ok(entries)
+    Ok(parse_worktree_list(&r.stdout))
+}
+
+/// `git worktree list --porcelain`: one stanza per checkout, blank-line
+/// separated, `worktree <path>` first and `branch refs/heads/<name>` unless
+/// HEAD is detached.
+fn parse_worktree_list(porcelain: &str) -> Vec<WorktreeEntry> {
+    porcelain
+        .split("\n\n")
+        .filter_map(|stanza| {
+            let mut path = None;
+            let mut branch = None;
+            for line in stanza.lines() {
+                if let Some(rest) = line.strip_prefix("worktree ") {
+                    path = Some(rest.to_string());
+                }
+                if let Some(rest) = line.strip_prefix("branch refs/heads/") {
+                    branch = Some(rest.to_string());
+                }
+            }
+            path.map(|path| WorktreeEntry { path, branch })
+        })
+        .collect()
 }
 
 pub fn delete_branch(repo: &str, branch: &str) -> Result<Removal> {
@@ -289,6 +300,24 @@ pub fn update_branch(repo: &str, branch: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn worktree_list_keeps_detached_checkouts() {
+        let porcelain = "worktree /code/app\nHEAD abc\nbranch refs/heads/main\n\nworktree /wt/app/x\nHEAD def\ndetached\n\nworktree /wt/app/y\nHEAD 123\nbranch refs/heads/feat/y\n";
+        let entries = parse_worktree_list(porcelain);
+        let got: Vec<_> = entries
+            .iter()
+            .map(|e| (e.path.as_str(), e.branch.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("/code/app", Some("main")),
+                ("/wt/app/x", None),
+                ("/wt/app/y", Some("feat/y"))
+            ]
+        );
+    }
     use std::fs;
 
     /// A repo with a bare `origin` beside it and one commit on `main`.
@@ -305,6 +334,8 @@ mod tests {
         for args in [
             vec!["config", "user.email", "t@example.com"],
             vec!["config", "user.name", "t"],
+            // A signing agent (1Password) on the machine must not fail fixtures.
+            vec!["config", "commit.gpgsign", "false"],
             vec!["remote", "add", "origin", &origin_s],
         ] {
             run(&work_s, &args).unwrap();
@@ -317,7 +348,7 @@ mod tests {
     }
 
     // The bug: a second teardown of the same workspace hit "remote ref does not
-    // exist" and failed, so the registry entry never cleared.
+    // exist" and failed, so the workspace never cleared.
     #[test]
     fn deleting_a_remote_branch_twice_reports_gone_not_failure() {
         let work = repo("remote-twice");
@@ -420,6 +451,6 @@ mod tests {
         assert!(worktree_list(&work)
             .unwrap()
             .iter()
-            .all(|e| e.branch != "feat"));
+            .all(|e| e.branch.as_deref() != Some("feat")));
     }
 }

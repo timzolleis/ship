@@ -10,6 +10,11 @@ fn shell_exec_message(command: &str, stderr: &str) -> String {
 
 #[derive(Debug, Error)]
 pub enum Error {
+    #[error(
+        "Project '{alias}' can't name its workspaces: {problem}. Pick another alias with --alias."
+    )]
+    InvalidProjectNames { alias: String, problem: String },
+
     #[error("Port name '{name}' can't be used: lowercase letters, digits, '-' and '_', starting with a letter.")]
     InvalidPortName { name: String },
 
@@ -26,7 +31,7 @@ pub enum Error {
     ParseConfig { file: String, detail: String },
 
     #[error(
-        "Config format has changed — run 'ship init' to re-register your projects.\n  ({detail})"
+        "config.json is invalid: {detail}.\n  Fix it, re-run 'ship init', or if it comes from an older ship: https://github.com/timzolleis/ship/blob/main/MIGRATING.md"
     )]
     ConfigOutdated { detail: String },
 
@@ -76,16 +81,16 @@ pub enum Error {
     #[error("Unsupported platform: {platform}/{arch}. Pre-built binaries are only published for darwin-arm64 and darwin-x64.")]
     UnsupportedPlatform { platform: String, arch: String },
 
-    #[error("No workspace found for branch '{branch}'. Run 'ship ls' to see active workspaces.")]
-    WorkspaceNotFound { branch: String },
+    #[error("No workspace found for '{query}'. Run 'ship ls' to see active workspaces.")]
+    WorkspaceNotFound { query: String },
 
-    #[error("No active workspaces. Create one with 'ship create <project> <branch>'.")]
+    #[error("No active workspaces. Create one with 'ship create <project> <branch>', or run 'ship provision' in a worktree.")]
     NoActiveWorkspaces,
 
     #[error("No projects registered. Register one with 'ship init'.")]
     NoProjects,
 
-    #[error("Not inside a workspace. Run this from a workspace directory.")]
+    #[error("Not inside a workspace. Run this from a provisioned worktree ('ship provision' sets one up).")]
     NotInWorkspace,
 
     #[error(
@@ -96,11 +101,16 @@ pub enum Error {
     #[error("'{path}' is not a checkout of a registered project. Run 'ship init' in the project's main checkout first.")]
     NotInProjectCheckout { path: String },
 
-    #[error("'{path}' is the project's main checkout. Run 'ship adopt' in one of its worktrees.")]
-    AdoptMainCheckout { path: String },
+    #[error(
+        "'{path}' is the project's main checkout. Run 'ship provision' in one of its worktrees."
+    )]
+    ProvisionMainCheckout { path: String },
 
-    #[error("HEAD is detached in '{path}'. Check out a branch, then run 'ship adopt' again.")]
-    DetachedHead { path: String },
+    #[error("'{path}' is the workspace registry from an older ship. Migrate it first: https://github.com/timzolleis/ship/blob/main/MIGRATING.md")]
+    LegacyRegistry { path: String },
+
+    #[error("No free workspace id: every draw clashed with a workspace or an orphan. Run 'ship gc --orphans', then try again.")]
+    NoFreeWorkspaceId,
 
     #[error("Unknown target '{target}'. Use: editor, url, db")]
     UnknownTarget { target: String },
@@ -110,9 +120,6 @@ pub enum Error {
 
     #[error("Project '{alias}' has no database. Add one under \"database\" in config.json (ship config show {alias}).")]
     NoDatabase { alias: String },
-
-    #[error("Workspace '{branch}' is bare: it has no port or route. Run: ship create {project} {branch}")]
-    BareWorkspace { project: String, branch: String },
 
     #[error("{0}")]
     Prompt(String),

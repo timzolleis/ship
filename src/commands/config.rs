@@ -295,11 +295,6 @@ fn print_project(alias: &str, project: &ProjectConfig, lines: &LineMap) -> Resul
         return Ok(());
     }
 
-    // A config still on the flat `autoDetected` shape has no per-file keys to
-    // point at, so line numbers fall back to the shared entry — which is why
-    // every file repeats it.
-    let mut flat_shape = false;
-
     let mut rows = vec![Row::new(
         (),
         ["ENV FILE", "VAR", "HANDLING", "LINE"].map(dim),
@@ -327,16 +322,10 @@ fn print_project(alias: &str, project: &ProjectConfig, lines: &LineMap) -> Resul
         for (key, cfg) in vars {
             let file_cell = if first { file.as_str() } else { "" };
             first = false;
-            let line = match lines.line_of(&["projects", alias, "env", "files", file, key]) {
-                Some(l) => l.to_string(),
-                None => match lines.line_of(&["projects", alias, "env", "autoDetected", key]) {
-                    Some(l) => {
-                        flat_shape = true;
-                        l.to_string()
-                    }
-                    None => String::new(),
-                },
-            };
+            let line = lines
+                .line_of(&["projects", alias, "env", "files", file, key])
+                .map(|l| l.to_string())
+                .unwrap_or_default();
             let mut handling = cfg.var_type.label().to_string();
             if let Some(name) = &cfg.port {
                 handling = format!("{handling} '{name}'");
@@ -356,18 +345,6 @@ fn print_project(alias: &str, project: &ProjectConfig, lines: &LineMap) -> Resul
 
     println!();
     Live::new(rows).print()?;
-
-    if flat_shape {
-        println!();
-        println!(
-            "  {}",
-            yellow("This project shares one entry across all files (old format).")
-        );
-        println!(
-            "  {}",
-            dim("Run 'ship init' in the project to split it per file and set them apart.")
-        );
-    }
 
     print_copy_paths(alias, project, lines);
     print_named_ports(alias, project, lines);

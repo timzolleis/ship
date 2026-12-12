@@ -1,33 +1,55 @@
 use crate::schema::Workspace;
 
-/// Locate a workspace by an optional branch query, otherwise by cwd.
-///
-/// - Branch query precedence: exact → ends_with("/{q}") → contains(q).
-/// - cwd matching is path-prefix safe: `/a/bc` does not match a workspace
-///   rooted at `/a/b`.
-/// - A branch query takes precedence over cwd: when provided, cwd is not
-///   consulted even if the query matches nothing.
-pub fn locate_workspace<'a>(
-    workspaces: &'a [Workspace],
-    cwd: &str,
-    branch: Option<&str>,
-) -> Option<&'a Workspace> {
-    if let Some(q) = branch {
-        return locate_by_branch(workspaces, q);
-    }
+/// The workspace a query names: an exact branch or id, then a branch ending
+/// in `/{q}`, then a branch containing `q`. The workspace you are in comes
+/// from its own file instead (`workspace_file::current`).
+pub fn find_workspace<'a>(workspaces: &'a [Workspace], q: &str) -> Option<&'a Workspace> {
+    let branch = |w: &&Workspace| w.branch.clone().unwrap_or_default();
     workspaces
         .iter()
-        .find(|w| cwd == w.path || cwd.starts_with(&format!("{}/", w.path)))
-}
-
-fn locate_by_branch<'a>(workspaces: &'a [Workspace], q: &str) -> Option<&'a Workspace> {
-    workspaces
-        .iter()
-        .find(|w| w.branch == q)
+        .find(|w| branch(w) == q || w.file.id.as_str() == q)
         .or_else(|| {
             workspaces
                 .iter()
-                .find(|w| w.branch.ends_with(&format!("/{q}")))
+                .find(|w| branch(w).ends_with(&format!("/{q}")))
         })
-        .or_else(|| workspaces.iter().find(|w| w.branch.contains(q)))
+        .or_else(|| workspaces.iter().find(|w| branch(w).contains(q)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::workspace_id::WorkspaceId;
+    use crate::schema::WorkspaceFile;
+
+    fn ws(branch: Option<&str>, draw: u64) -> Workspace {
+        Workspace {
+            project: "ep".into(),
+            branch: branch.map(str::to_string),
+            path: format!("/w/{draw}"),
+            file: WorkspaceFile {
+                id: WorkspaceId::from_draw(draw),
+                port: 5174,
+                ports: Default::default(),
+                db_name: None,
+                proxy_domain: String::new(),
+                created: String::new(),
+                bare: false,
+            },
+        }
+    }
+
+    #[test]
+    fn exact_beats_suffix_beats_substring_and_ids_find_detached_heads() {
+        let all = [ws(Some("tim/ep-241"), 1), ws(Some("ep-24"), 2), ws(None, 3)];
+        assert_eq!(find_workspace(&all, "ep-24").unwrap().path, "/w/2");
+        assert_eq!(find_workspace(&all, "ep-241").unwrap().path, "/w/1");
+        assert_eq!(find_workspace(&all, "24").unwrap().path, "/w/1");
+        let detached = WorkspaceId::from_draw(3);
+        assert_eq!(
+            find_workspace(&all, detached.as_str()).unwrap().path,
+            "/w/3"
+        );
+        assert!(find_workspace(&all, "nope").is_none());
+    }
 }

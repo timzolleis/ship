@@ -84,9 +84,11 @@ pub struct WorkspacePr {
 }
 
 fn look_up(ws: &Workspace) -> WorkspacePr {
-    let pr = config::get_project(&ws.project)
-        .ok()
-        .and_then(|pc| pr_for_branch(&pc.path, &ws.branch));
+    // A detached HEAD has no branch to have a PR.
+    let pr = ws.branch.as_deref().and_then(|branch| {
+        let pc = config::get_project(&ws.project).ok()?;
+        pr_for_branch(&pc.path, branch)
+    });
     WorkspacePr { pr }
 }
 

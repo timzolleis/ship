@@ -188,10 +188,10 @@ fn run_inner(
     let mut broke = false;
     match teardown::run_all(jobs) {
         // The tree already showed which step broke; say what it cost.
-        Ok(kept) => failures.extend(
-            kept.into_iter()
-                .map(|name| (name, "kept: run ship down again to retry".to_string())),
-        ),
+        Ok(unfinished) => failures.extend(unfinished.into_iter().map(|u| {
+            let next = u.next_step("ship down");
+            (u.name, next)
+        })),
         Err(e) => {
             broke = true;
             println!("  {} {}", red("✗"), dim(e.to_string()))

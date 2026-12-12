@@ -2,6 +2,7 @@ use crate::errors::Result;
 use crate::services::workspace::{
     teardown_all_stream, teardown_steps, Status, StepEvent, TeardownJob, TeardownStep,
 };
+use crate::services::workspace_file;
 use crate::ui::{Mark, Outcome, Pace, Row, Section, Tree};
 use std::sync::Mutex;
 
@@ -48,12 +49,33 @@ impl Tally {
     }
 }
 
+/// A workspace whose teardown warned, and where what it left now lives.
+pub struct Unfinished {
+    /// `project/branch`.
+    pub name: String,
+    /// The worktree, and with it the workspace, survived: `ship down` finds it
+    /// again. Otherwise the leftovers (a database whose server was down, a
+    /// route) are orphans only `ship gc --orphans` finds.
+    pub still_listed: bool,
+}
+
+impl Unfinished {
+    /// What to run next. `retry` is the command that just ran.
+    pub fn next_step(&self, retry: &str) -> String {
+        if self.still_listed {
+            format!("kept: run {retry} again to retry")
+        } else {
+            "worktree removed, leftovers remain: run ship gc --orphans".to_string()
+        }
+    }
+}
+
 /// Tears every job down at once, one thread each, behind one live tree: a
 /// section per project, a row per workspace. Steps skip what is already gone,
 /// so running it again on a workspace that warned is safe.
 ///
-/// Returns the `project/branch` of every workspace whose teardown warned.
-pub fn run_all(jobs: Vec<TeardownJob>) -> Result<Vec<String>> {
+/// Returns every workspace whose teardown warned.
+pub fn run_all(jobs: Vec<TeardownJob>) -> Result<Vec<Unfinished>> {
     if jobs.is_empty() {
         return Ok(Vec::new());
     }
@@ -151,6 +173,9 @@ pub fn run_all(jobs: Vec<TeardownJob>) -> Result<Vec<String>> {
         .zip(&steps)
         // Fewer events than steps means the worker died mid-teardown.
         .filter(|((_, tally), steps)| tally.problem.is_some() || tally.done < steps.len())
-        .map(|((job, _), _)| format!("{}/{}", job.ws.project, job.ws.label()))
+        .map(|((job, _), _)| Unfinished {
+            name: format!("{}/{}", job.ws.project, job.ws.label()),
+            still_listed: workspace_file::read(&job.ws.path).is_ok_and(|f| f.is_some()),
+        })
         .collect())
 }

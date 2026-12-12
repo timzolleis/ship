@@ -636,10 +636,10 @@ fn sweep_workspaces(
     let mut broke = false;
     match teardown_ui::run_all(jobs) {
         // The tree already showed which step broke; say what it cost.
-        Ok(kept) => failures.extend(
-            kept.into_iter()
-                .map(|name| (name, "kept: run ship gc again to retry".to_string())),
-        ),
+        Ok(unfinished) => failures.extend(unfinished.into_iter().map(|u| {
+            let next = u.next_step("ship gc");
+            (u.name, next)
+        })),
         Err(e) => {
             broke = true;
             println!("  {} {}", red("✗"), dim(e.to_string()))
